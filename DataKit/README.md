@@ -15,6 +15,7 @@ This mod currently does not have any UI. It runs in the background and uploads d
 Pages that display collected data:
 - https://goi-world-map.drpitlazar.us/
 - https://goi-library.drpitlazar.us/world-map-battles
+- https://goi-library.drpitlazar.us/world-map-missions
 - https://goi-library.drpitlazar.us/faction-leaders
 
 Commands:
@@ -22,3 +23,18 @@ Commands:
 - `/datakit update` - Opens the latest release page for this mod in your web browser.
 
 Logs mod version and update available messages to the chat on startup.
+
+## Install Instructions
+1. Open downloaded .zip file.
+2. Open your `Guns of Icarus Online` folder.
+3. Drag and drop .zip contents to your game folder, overwrite if prompted.
+4. **Additional steps for Linux**:
+    1. In Steam, right-click the game and go to Properties.
+    2. Under General, add the following to your launch options:  
+    ```
+    WINEDLLOVERRIDES="version=n,b" %command%
+    ```
+    3. Under Compatibility, make sure "Proton Stable" is selected. If you have issues, try other Proton options.
+
+## Uninstall Instructions
+1. Delete file: `Guns of Icarus Online\BepInEx\plugins\DataKit\DataKit.dll`
