@@ -18,7 +18,7 @@ public class DataKit : BaseUnityPlugin
     private Harmony _harmony;
     private static readonly string _baseApiUrl = "https://goi-library.drpitlazar.us/api/";
     private static readonly string _baseDevApiUrl = "http://localhost:5173/api/";
-    private static readonly bool _isDevMode = true;
+    private static readonly bool _isDevMode = false;
 
     private void Awake()
     {
