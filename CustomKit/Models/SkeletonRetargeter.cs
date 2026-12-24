@@ -212,8 +212,22 @@ public class SkeletonRetargeter : MonoBehaviour
     private float _nextToolDebugLogTime;
     private Transform _goiRightHand;
     private Transform _customRightHand;
+    private Transform _goiLeftHand;
+    private Transform _customLeftHand;
+    private Transform _customLeftArm;
+    private Transform _customLeftForeArm;
+    private Transform _customRightArm;
+    private Transform _customRightForeArm;
     private Transform _goiEquipmentTransform;
     private Vector3 _lastSaneEqLocalOffset = Vector3.zero;
+
+    // Captain's step-stool elevation & forward reach offset for shorter characters on Helm / Turret controls
+    // Computed once from static bind-pose dimensions so the character & stool stay rock-solid while hands turn the wheel!
+    private Vector3 _customRootBaseLocalPos;
+    private Vector3 _currentMountOffset;
+    private float _staticArmReachDeficit;
+    private GameObject _stepStoolObject;
+    private float _builtStoolHeight;
 
     // Limb parent -> child pairs used to automatically align A-pose <-> T-pose rest angles
     private static readonly KeyValuePair<string, string>[] LimbAlignmentPairs =
@@ -244,8 +258,21 @@ public class SkeletonRetargeter : MonoBehaviour
         UsedBindPoses = false;
         _goiRightHand = null;
         _customRightHand = null;
+        _goiLeftHand = null;
+        _customLeftHand = null;
+        _customLeftArm = null;
+        _customLeftForeArm = null;
+        _customRightArm = null;
+        _customRightForeArm = null;
         _goiEquipmentTransform = null;
         _lastSaneEqLocalOffset = Vector3.zero;
+        _currentMountOffset = Vector3.zero;
+        _staticArmReachDeficit = 0f;
+        DestroyStepStool();
+        if (_customRoot != null)
+        {
+            _customRootBaseLocalPos = _customRoot.localPosition;
+        }
 
         if (_playerRig == null || _customRoot == null) return false;
 
@@ -429,7 +456,14 @@ public class SkeletonRetargeter : MonoBehaviour
             }
         }
 
-        // Capture GoI's held equipment attach point (child of rightHand) so we can offset its instantiated equipmentPrefab child
+        // Capture arm/hand chains for tool anchoring and Helm/Turret 2-bone hand grip IK
+        goiBonesByName.TryGetValue("leftHand", out _goiLeftHand);
+        matchedPairs.TryGetValue("leftHand", out _customLeftHand);
+        matchedPairs.TryGetValue("leftArm", out _customLeftArm);
+        matchedPairs.TryGetValue("leftForeArm", out _customLeftForeArm);
+        matchedPairs.TryGetValue("rightArm", out _customRightArm);
+        matchedPairs.TryGetValue("rightForeArm", out _customRightForeArm);
+
         if (goiBonesByName.TryGetValue("rightHand", out _goiRightHand) &&
             matchedPairs.TryGetValue("rightHand", out _customRightHand))
         {
@@ -443,8 +477,38 @@ public class SkeletonRetargeter : MonoBehaviour
             }
         }
 
-        CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}).");
+        // Compute static bind-pose arm length difference (GoI vs custom) so helm/gun forward offset never jiggles
+        _staticArmReachDeficit = ComputeStaticArmReachDeficit(goiBindPosInRig);
+
+        CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}, armDeficit={_staticArmReachDeficit:0.00}m).");
         return _mappings.Count >= 4;
+    }
+
+    private float ComputeStaticArmReachDeficit(Dictionary<string, Vector3> goiBindPosInRig)
+    {
+        float goiArmLen = 0.60f;
+        if (goiBindPosInRig.TryGetValue("rightArm", out var ga) &&
+            goiBindPosInRig.TryGetValue("rightForeArm", out var gf) &&
+            goiBindPosInRig.TryGetValue("rightHand", out var gh))
+        {
+            float len = Vector3.Distance(ga, gf) + Vector3.Distance(gf, gh);
+            if (len > 0.25f && len < 1.2f) goiArmLen = len;
+        }
+
+        float customArmLen = 0f;
+        if (_customRightArm != null && _customRightForeArm != null && _customRightHand != null)
+        {
+            customArmLen = Vector3.Distance(_customRightArm.position, _customRightForeArm.position) +
+                           Vector3.Distance(_customRightForeArm.position, _customRightHand.position);
+        }
+        else if (_customLeftArm != null && _customLeftForeArm != null && _customLeftHand != null)
+        {
+            customArmLen = Vector3.Distance(_customLeftArm.position, _customLeftForeArm.position) +
+                           Vector3.Distance(_customLeftForeArm.position, _customLeftHand.position);
+        }
+
+        if (customArmLen < 0.1f) return 0f;
+        return Mathf.Clamp(goiArmLen - customArmLen, 0f, 0.25f);
     }
 
     public void RestoreEquipmentOffset()
@@ -458,6 +522,218 @@ public class SkeletonRetargeter : MonoBehaviour
     private void OnDestroy()
     {
         RestoreEquipmentOffset();
+        DestroyStepStool();
+    }
+
+    private void DestroyStepStool()
+    {
+        if (_stepStoolObject != null)
+        {
+            Destroy(_stepStoolObject);
+            _stepStoolObject = null;
+            _builtStoolHeight = 0f;
+        }
+    }
+
+    private void UpdateMountStepStoolAndHandIK(AnimationLogic animLogic)
+    {
+        bool enableStool = CustomKit.HelmStepStool == null || CustomKit.HelmStepStool.Value;
+        bool isMountedOnControl = animLogic != null && (animLogic.currentHelm != null || animLogic.currentTurret != null);
+        float heightDeficit = (CustomHeadBindHeight > 0.1f) ? Mathf.Max(0f, GoiHeadBindHeight - CustomHeadBindHeight) : 0f;
+
+        // Use completely static bind-pose height & arm-reach deficits so the stool and character never jiggle
+        // while the hands move around the wheel or aim a gun!
+        Vector3 targetOffset = Vector3.zero;
+        if (enableStool && isMountedOnControl && (heightDeficit > 0.05f || _staticArmReachDeficit > 0.03f))
+        {
+            float targetY = heightDeficit > 0.05f ? Mathf.Min(heightDeficit, 0.75f) : 0f;
+            float targetZ = _staticArmReachDeficit;
+            targetOffset = new Vector3(0f, targetY, targetZ);
+        }
+
+        _currentMountOffset = Vector3.MoveTowards(_currentMountOffset, targetOffset, Time.deltaTime * 3.0f);
+
+        // Apply horizontal + vertical mount shift to custom root and hips
+        if (_customRoot != null)
+        {
+            _customRoot.localPosition = _customRootBaseLocalPos + _currentMountOffset;
+        }
+        if (_goiHips != null && _customHips != null && _currentMountOffset.sqrMagnitude > 1e-6f)
+        {
+            Vector3 goiHipsNowInRig = _goiRefTransform.InverseTransformPoint(_goiHips.position);
+            Vector3 deltaPos = (goiHipsNowInRig - _goiHipsBindPosInRig) * _hipsHeightScale;
+            _customHips.position = _goiRefTransform.TransformPoint(_customHipsBindPosInGoiRef + deltaPos + _currentMountOffset);
+        }
+
+        // Solve 2-bone Arm IK so both hands physically grip the Helm wheel / Turret handles while mounted!
+        if (isMountedOnControl && enableStool)
+        {
+            if (_goiLeftHand != null && _customLeftArm != null && _customLeftForeArm != null && _customLeftHand != null)
+            {
+                SolveTwoBoneArmIK(_customLeftArm, _customLeftForeArm, _customLeftHand, _goiLeftHand.position);
+            }
+            if (_goiRightHand != null && _customRightArm != null && _customRightForeArm != null && _customRightHand != null)
+            {
+                SolveTwoBoneArmIK(_customRightArm, _customRightForeArm, _customRightHand, _goiRightHand.position);
+            }
+        }
+
+        bool showStool = enableStool &&
+                         _currentMountOffset.y > 0.03f &&
+                         (_playerGraphics == null || !_playerGraphics.firstPerson);
+
+        if (showStool)
+        {
+            if (_stepStoolObject == null || (Mathf.Abs(_builtStoolHeight - targetOffset.y) > 0.02f && targetOffset.y > 0.05f))
+            {
+                RebuildStepStool(targetOffset.y > 0.05f ? targetOffset.y : _currentMountOffset.y);
+            }
+            if (_stepStoolObject != null)
+            {
+                _stepStoolObject.SetActive(true);
+                _stepStoolObject.transform.localPosition = new Vector3(_currentMountOffset.x, 0f, _currentMountOffset.z);
+                float scaleY = (_builtStoolHeight > 0.001f) ? Mathf.Clamp01(_currentMountOffset.y / _builtStoolHeight) : 1f;
+                _stepStoolObject.transform.localScale = new Vector3(1f, Mathf.Max(0.05f, scaleY), 1f);
+            }
+        }
+        else if (_stepStoolObject != null && _stepStoolObject.activeSelf)
+        {
+            _stepStoolObject.SetActive(false);
+        }
+    }
+
+    /// <summary>
+    /// Analytic 2-bone Arm IK preserving the retargeted elbow bend plane and hand orientation.
+    /// </summary>
+    private static void SolveTwoBoneArmIK(Transform upperArm, Transform foreArm, Transform hand, Vector3 targetWorldPos)
+    {
+        Quaternion savedHandRot = hand.rotation;
+
+        Vector3 a = upperArm.position;
+        Vector3 b = foreArm.position;
+        Vector3 c = hand.position;
+
+        float l1 = Vector3.Distance(a, b);
+        float l2 = Vector3.Distance(b, c);
+        if (l1 < 0.01f || l2 < 0.01f) return;
+
+        Vector3 toTarget = targetWorldPos - a;
+        float dist = toTarget.magnitude;
+        if (dist < 0.01f) return;
+
+        float minDist = Mathf.Abs(l1 - l2) + 0.01f;
+        float maxDist = (l1 + l2) * 0.99f;
+        float clampedDist = Mathf.Clamp(dist, minDist, maxDist);
+
+        // Step 1: Adjust elbow flexion angle so |hand - upperArm| == clampedDist
+        float curDist = Mathf.Clamp(Vector3.Distance(a, c), minDist, maxDist);
+        float curCos = Mathf.Clamp((l1 * l1 + l2 * l2 - curDist * curDist) / (2f * l1 * l2), -1f, 1f);
+        float desCos = Mathf.Clamp((l1 * l1 + l2 * l2 - clampedDist * clampedDist) / (2f * l1 * l2), -1f, 1f);
+        float deltaDeg = (Mathf.Acos(desCos) - Mathf.Acos(curCos)) * Mathf.Rad2Deg;
+
+        if (Mathf.Abs(deltaDeg) > 0.05f)
+        {
+            Vector3 bendAxis = Vector3.Cross(b - a, c - b);
+            if (bendAxis.sqrMagnitude < 1e-6f)
+            {
+                bendAxis = Vector3.Cross(toTarget, Vector3.up);
+            }
+            if (bendAxis.sqrMagnitude > 1e-6f)
+            {
+                bendAxis.Normalize();
+                Quaternion qPlus = Quaternion.AngleAxis(deltaDeg, bendAxis);
+                Quaternion qMinus = Quaternion.AngleAxis(-deltaDeg, bendAxis);
+
+                float errPlus = Mathf.Abs(Vector3.Distance(a, b + qPlus * (c - b)) - clampedDist);
+                float errMinus = Mathf.Abs(Vector3.Distance(a, b + qMinus * (c - b)) - clampedDist);
+                Quaternion qElbow = (errPlus <= errMinus) ? qPlus : qMinus;
+
+                foreArm.rotation = qElbow * foreArm.rotation;
+            }
+        }
+
+        // Step 2: Aim shoulder so hand reaches targetWorldPos
+        Vector3 curHandDir = hand.position - a;
+        if (curHandDir.sqrMagnitude > 1e-6f)
+        {
+            Quaternion qAim = Quaternion.FromToRotation(curHandDir.normalized, toTarget.normalized);
+            upperArm.rotation = qAim * upperArm.rotation;
+        }
+
+        // Preserve GoI's palm/wrist grip orientation on the wheel/gun
+        hand.rotation = savedHandRot;
+    }
+
+    private void RebuildStepStool(float height)
+    {
+        DestroyStepStool();
+        if (_goiRefTransform == null || height < 0.04f) return;
+
+        _builtStoolHeight = height;
+        _stepStoolObject = new GameObject("CustomKit_StepStool");
+        _stepStoolObject.transform.SetParent(_goiRefTransform, false);
+        _stepStoolObject.transform.localPosition = Vector3.zero;
+        _stepStoolObject.transform.localRotation = Quaternion.identity;
+
+        var shader = Shader.Find("Legacy Shaders/Diffuse") ?? Shader.Find("Diffuse") ?? Shader.Find("Standard");
+        var woodMat = new Material(shader) { color = new Color(0.28f, 0.19f, 0.12f, 1f) };
+        var brassMat = new Material(shader) { color = new Color(0.55f, 0.43f, 0.22f, 1f) };
+
+        float width = 0.46f;
+        float depth = 0.36f;
+        float topThick = Mathf.Min(0.045f, height * 0.3f);
+        float legHeight = Mathf.Max(0.01f, height - topThick);
+        float legThick = 0.05f;
+
+        // Wooden top plank
+        CreateStoolPart("TopPlank", _stepStoolObject.transform,
+            new Vector3(0f, height - topThick * 0.5f, 0f),
+            new Vector3(width, topThick, depth), woodMat);
+
+        // Brass side trim bands on the top edge
+        CreateStoolPart("TrimFront", _stepStoolObject.transform,
+            new Vector3(0f, height - topThick * 0.5f, depth * 0.5f + 0.003f),
+            new Vector3(width + 0.008f, topThick * 0.7f, 0.008f), brassMat);
+        CreateStoolPart("TrimBack", _stepStoolObject.transform,
+            new Vector3(0f, height - topThick * 0.5f, -depth * 0.5f - 0.003f),
+            new Vector3(width + 0.008f, topThick * 0.7f, 0.008f), brassMat);
+
+        // Four corner legs
+        float lx = width * 0.5f - legThick * 0.6f;
+        float lz = depth * 0.5f - legThick * 0.6f;
+        float ly = legHeight * 0.5f;
+        CreateStoolPart("LegFL", _stepStoolObject.transform, new Vector3(-lx, ly, lz), new Vector3(legThick, legHeight, legThick), woodMat);
+        CreateStoolPart("LegFR", _stepStoolObject.transform, new Vector3(lx, ly, lz), new Vector3(legThick, legHeight, legThick), woodMat);
+        CreateStoolPart("LegBL", _stepStoolObject.transform, new Vector3(-lx, ly, -lz), new Vector3(legThick, legHeight, legThick), woodMat);
+        CreateStoolPart("LegBR", _stepStoolObject.transform, new Vector3(lx, ly, -lz), new Vector3(legThick, legHeight, legThick), woodMat);
+
+        // Mid cross-brace if tall enough
+        if (height > 0.18f)
+        {
+            CreateStoolPart("Brace", _stepStoolObject.transform,
+                new Vector3(0f, legHeight * 0.45f, 0f),
+                new Vector3(width - legThick, 0.03f, depth - legThick * 2f), woodMat);
+        }
+
+        int layer = (_playerRig != null && _playerRig.body != null) ? _playerRig.body.gameObject.layer : 0;
+        if (layer < 0) layer = 0;
+        foreach (var r in _stepStoolObject.GetComponentsInChildren<Renderer>(true))
+        {
+            r.gameObject.layer = layer;
+        }
+    }
+
+    private static void CreateStoolPart(string name, Transform parent, Vector3 localPos, Vector3 localScale, Material mat)
+    {
+        var part = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        part.name = name;
+        var col = part.GetComponent<Collider>();
+        if (col != null) Destroy(col);
+        part.transform.SetParent(parent, false);
+        part.transform.localPosition = localPos;
+        part.transform.localScale = localScale;
+        var mr = part.GetComponent<MeshRenderer>();
+        if (mr != null) mr.sharedMaterial = mat;
     }
 
     /// <summary>
@@ -626,12 +902,14 @@ public class SkeletonRetargeter : MonoBehaviour
         Quaternion goiRefRot = _goiRefTransform.rotation;
         Quaternion invGoiRefRot = Quaternion.Inverse(goiRefRot);
 
+        var animLogic = _playerRig.animationLogic;
+
         // Transfer hips vertical/root motion offset (crouching, running bob, victory pose jumps)
         if (_goiHips != null && _customHips != null)
         {
             Vector3 goiHipsNowInRig = _goiRefTransform.InverseTransformPoint(_goiHips.position);
             Vector3 deltaPos = (goiHipsNowInRig - _goiHipsBindPosInRig) * _hipsHeightScale;
-            _customHips.position = _goiRefTransform.TransformPoint(_customHipsBindPosInGoiRef + deltaPos);
+            _customHips.position = _goiRefTransform.TransformPoint(_customHipsBindPosInGoiRef + deltaPos + _currentMountOffset);
         }
 
         // Transfer delta rotations from bind pose in _goiRefTransform space (top-down parent-to-child order)
@@ -645,9 +923,12 @@ public class SkeletonRetargeter : MonoBehaviour
             m.CustomBone.rotation = goiRefRot * (deltaInRig * m.CustomBindRotationInRig);
         }
 
+        // After retargeting poses, align step-stool (vertical + forward reach) and solve 2-bone Arm IK
+        // so both hands physically grip the Helm wheel / Turret handles!
+        UpdateMountStepStoolAndHandIK(animLogic);
+
         // Shift ONLY the instantiated equipmentPrefab child (never PlayerEquipment itself!) so GoI's layered/additive
         // tool swing animations on Spanner/Pipe Wrench/DynaBuff/Fire Ext never accumulate drift or float away!
-        var animLogic = _playerRig.animationLogic;
         if (animLogic != null && animLogic.equipmentPrefab != null && _goiRightHand != null && _customRightHand != null)
         {
             var eqTransform = animLogic.equipmentTransform != null ? animLogic.equipmentTransform : _goiEquipmentTransform;
@@ -659,20 +940,14 @@ public class SkeletonRetargeter : MonoBehaviour
             }
             else if (eqTransform != null)
             {
-                // Some GoI swing animations (Spanner, Pipe Wrench, DynaBuff) keyframe PlayerEquipment.localPosition
-                // to a huge ~1.2m offset (e.g. (1.0, -0.4, 0.5)) mid-swing. Keep the last sane palm grip offset (< 0.30m)
-                // so the tool stays solidly in the custom character's hand throughout the entire swing!
+                // Clamp GoI's palm grip offset to <= 3cm so Spanner/Pipe Wrench/DynaBuff (whose idle localPos is ~14cm
+                // and mid-swing spikes to ~1.2m) stay snug inside the custom character's palm instead of floating off the hand!
                 var eqLocal = eqTransform.localPosition;
                 if (eqLocal.sqrMagnitude < 0.09f)
                 {
-                    _lastSaneEqLocalOffset = eqLocal;
-                    Vector3 handOffset = _customRightHand.position - _goiRightHand.position;
-                    prefabTransform.position = eqTransform.position + handOffset;
+                    _lastSaneEqLocalOffset = Vector3.ClampMagnitude(eqLocal, 0.03f);
                 }
-                else
-                {
-                    prefabTransform.position = _customRightHand.position + _goiRightHand.TransformVector(_lastSaneEqLocalOffset);
-                }
+                prefabTransform.position = _customRightHand.position + _goiRightHand.TransformVector(_lastSaneEqLocalOffset);
 
                 // Keep BOTH activeEffectInstance (using tool on component) and inActiveEffectInstance (using tool in air / miss,
                 // e.g. Fire Extinguisher sprayed in mid-air) synced to the tool in hand!

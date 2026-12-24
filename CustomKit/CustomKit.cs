@@ -29,6 +29,7 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<bool> HideLocalModelInFirstPerson { get; private set; }
     public static ConfigEntry<float> ModelBrightness { get; private set; }
     public static ConfigEntry<string> ModelShading { get; private set; }
+    public static ConfigEntry<bool> HelmStepStool { get; private set; }
     public static ConfigEntry<int> MaxDownloadSizeMB { get; private set; }
     public static ConfigEntry<float> SyncIntervalSeconds { get; private set; }
     public static ConfigEntry<string> LastEquippedModelId { get; private set; }
@@ -145,6 +146,12 @@ public class CustomKit : BaseUnityPlugin
             "ModelShading",
             "Auto",
             "Shading mode for GLB models: 'Auto' (Unlit for face/unlit materials, Diffuse for body), 'Diffuse' (lit), or 'Unlit' (flat anime/toon look, no harsh face shadows).");
+
+        HelmStepStool = Config.Bind(
+            "Rendering",
+            "HelmStepStool",
+            true,
+            "Give shorter custom characters a wooden step-stool when using the Captain's Wheel or guns so they can reach the controls.");
 
         LastEquippedModelId = Config.Bind(
             "State",

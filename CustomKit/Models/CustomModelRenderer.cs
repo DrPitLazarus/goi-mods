@@ -413,6 +413,10 @@ public class CustomModelController : MonoBehaviour
         if (PlayerGraphics.medalInstance != null)
         {
             PlayerGraphics.medalInstance.SetActive(false);
+            foreach (var mr in PlayerGraphics.medalInstance.GetComponentsInChildren<Renderer>(true))
+            {
+                mr.enabled = false;
+            }
         }
     }
 
@@ -438,6 +442,10 @@ public class CustomModelController : MonoBehaviour
         if (PlayerGraphics.medalInstance != null && !PlayerGraphics.firstPerson)
         {
             PlayerGraphics.medalInstance.SetActive(_lastVanillaRendered);
+            foreach (var mr in PlayerGraphics.medalInstance.GetComponentsInChildren<Renderer>(true))
+            {
+                mr.enabled = _lastVanillaRendered;
+            }
         }
     }
 
@@ -817,6 +825,14 @@ internal static class CustomModelRendererPatches
     [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.OnGogglesLoaded))]
     [HarmonyPostfix]
     private static void OnGogglesLoaded(PlayerGraphics __instance) => NotifyVanillaAssetLoaded(__instance);
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.SetMedal))]
+    [HarmonyPostfix]
+    private static void OnSetMedal(PlayerGraphics __instance) => NotifyVanillaAssetLoaded(__instance);
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.UpdateMedal))]
+    [HarmonyPostfix]
+    private static void OnUpdateMedal(PlayerGraphics __instance) => NotifyVanillaAssetLoaded(__instance);
 
     private static void NotifyVanillaAssetLoaded(PlayerGraphics graphics)
     {

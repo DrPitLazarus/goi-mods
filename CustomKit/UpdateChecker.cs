@@ -193,6 +193,14 @@ public class UpdateChecker : MonoBehaviour
                 HandleShadingCommand(rest);
                 break;
 
+            case "stool":
+                if (CustomKit.HelmStepStool != null)
+                {
+                    CustomKit.HelmStepStool.Value = !CustomKit.HelmStepStool.Value;
+                    CustomKit.SendConsoleChatMessage($"[CustomKit] Helm/Gun step-stool {(CustomKit.HelmStepStool.Value ? "ENABLED" : "DISABLED")}.");
+                }
+                break;
+
             case "debugtool":
                 SkeletonRetargeter.DebugToolLogging = !SkeletonRetargeter.DebugToolLogging;
                 CustomKit.SendConsoleChatMessage($"[CustomKit] Tool alignment debug logging {(SkeletonRetargeter.DebugToolLogging ? "ON" : "OFF")}.");
@@ -228,6 +236,7 @@ public class UpdateChecker : MonoBehaviour
             "/customkit toggle - Enable/disable custom model rendering\n" +
             "/customkit brightness <0.2-1.5> - Adjust custom model brightness\n" +
             "/customkit shading <auto|diffuse|unlit> - Switch GLB shading mode\n" +
+            "/customkit stool - Toggle wooden step-stool for short characters on helm/guns\n" +
             "/customkit folder - Open local Models/ folder\n" +
             "/customkit dumpbones - Log GoI PlayerRig bone names for rigging\n" +
             "/customkit debugtool - Toggle tool/effect position debug logging\n" +
