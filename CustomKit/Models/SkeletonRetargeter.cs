@@ -195,6 +195,7 @@ public class SkeletonRetargeter : MonoBehaviour
     };
 
     private PlayerRig _playerRig;
+    private PlayerGraphics _playerGraphics;
     private Transform _goiRefTransform;
     private Transform _customRoot;
     private readonly List<BoneMapping> _mappings = new List<BoneMapping>();
@@ -204,6 +205,15 @@ public class SkeletonRetargeter : MonoBehaviour
     private Vector3 _goiHipsBindPosInRig;
     private Vector3 _customHipsBindPosInGoiRef;
     private float _hipsHeightScale = 1f;
+
+    // Keeps GoI's instantiated tool model (equipmentPrefab) anchored to the custom model's right hand
+    // WITHOUT modifying PlayerEquipment (equipmentTransform) so GoI's layered/additive tool swing animations never drift!
+    public static bool DebugToolLogging { get; set; } = false;
+    private float _nextToolDebugLogTime;
+    private Transform _goiRightHand;
+    private Transform _customRightHand;
+    private Transform _goiEquipmentTransform;
+    private Vector3 _lastSaneEqLocalOffset = Vector3.zero;
 
     // Limb parent -> child pairs used to automatically align A-pose <-> T-pose rest angles
     private static readonly KeyValuePair<string, string>[] LimbAlignmentPairs =
@@ -220,13 +230,22 @@ public class SkeletonRetargeter : MonoBehaviour
 
     public int MappedBoneCount => _mappings.Count;
     public bool UsedBindPoses { get; private set; }
+    public float CustomHeadBindHeight { get; private set; } = -1f;
+    public float GoiHeadBindHeight { get; private set; } = 1.62f;
 
     public bool Initialize(PlayerRig playerRig, GameObject customInstance, ModelTransformConfig config)
     {
+        RestoreEquipmentOffset();
+
         _playerRig = playerRig;
+        _playerGraphics = playerRig != null ? playerRig.GetComponentInParent<PlayerGraphics>() : null;
         _customRoot = customInstance != null ? customInstance.transform : null;
         _mappings.Clear();
         UsedBindPoses = false;
+        _goiRightHand = null;
+        _customRightHand = null;
+        _goiEquipmentTransform = null;
+        _lastSaneEqLocalOffset = Vector3.zero;
 
         if (_playerRig == null || _customRoot == null) return false;
 
@@ -349,12 +368,14 @@ public class SkeletonRetargeter : MonoBehaviour
         // Auto-detect 180-degree forward facing mismatch using left/right hip vectors in bind pose
         DetectAndApplyFacingCorrection(matchedPairs, goiBindPosInRig);
 
-        // Match custom Head-to-Foot height to GoI's Head-to-Foot height so eyes/portrait camera align properly
-        // even on characters with tall hats or horse ears!
-        bool allowAutoScale = config == null || (!config.AutoScaleSpecified && config.Scale == Vector3.one) || config.AutoScale;
-        if (allowAutoScale)
+        // Record GoI and custom Head heights (without stretching!) so portrait close-up camera can aim at this character's head
+        RecordHeadHeights(matchedPairs, goiBindPosInRig);
+
+        // Only stretch to match GoI head height if model.json explicitly requested autoScale: true
+        if (config != null && config.AutoScaleSpecified && config.AutoScale)
         {
             AlignHeadHeightToGoiRig(matchedPairs, goiBindPosInRig);
+            RecordHeadHeights(matchedPairs, goiBindPosInRig);
         }
 
         // Compute A-pose <-> T-pose limb rest alignment rotations in _goiRefTransform space
@@ -408,8 +429,35 @@ public class SkeletonRetargeter : MonoBehaviour
             }
         }
 
+        // Capture GoI's held equipment attach point (child of rightHand) so we can offset its instantiated equipmentPrefab child
+        if (goiBonesByName.TryGetValue("rightHand", out _goiRightHand) &&
+            matchedPairs.TryGetValue("rightHand", out _customRightHand))
+        {
+            if (_playerRig.animationLogic != null && _playerRig.animationLogic.equipmentTransform != null)
+            {
+                _goiEquipmentTransform = _playerRig.animationLogic.equipmentTransform;
+            }
+            else if (_goiRightHand != null)
+            {
+                _goiEquipmentTransform = _goiRightHand.Find("PlayerEquipment");
+            }
+        }
+
         CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}).");
         return _mappings.Count >= 4;
+    }
+
+    public void RestoreEquipmentOffset()
+    {
+        if (_playerRig != null && _playerRig.animationLogic != null && _playerRig.animationLogic.equipmentPrefab != null)
+        {
+            _playerRig.animationLogic.equipmentPrefab.transform.localPosition = Vector3.zero;
+        }
+    }
+
+    private void OnDestroy()
+    {
+        RestoreEquipmentOffset();
     }
 
     /// <summary>
@@ -438,6 +486,28 @@ public class SkeletonRetargeter : MonoBehaviour
         var correction = Quaternion.Inverse(qBindFrame);
         CustomKit.Log($"GoI bindpose frame correction: bindUp={bindUp}, bindForward={bindForward}, euler={correction.eulerAngles}.");
         return correction;
+    }
+
+    private void RecordHeadHeights(
+        Dictionary<string, Transform> matchedPairs,
+        Dictionary<string, Vector3> goiBindPosInRig)
+    {
+        GoiHeadBindHeight = 1.62f;
+        if (goiBindPosInRig.TryGetValue("Head", out var goiHeadBind) &&
+            goiHeadBind.y >= 1.0f && goiHeadBind.y <= 2.3f)
+        {
+            GoiHeadBindHeight = goiHeadBind.y;
+        }
+
+        if (matchedPairs.TryGetValue("Head", out var customHead) && customHead != null)
+        {
+            float h = _goiRefTransform.InverseTransformPoint(customHead.position).y;
+            if (h > 0.1f)
+            {
+                CustomHeadBindHeight = h;
+                CustomKit.Log($"Recorded standing Head height: custom={CustomHeadBindHeight:0.00}m vs GoI={GoiHeadBindHeight:0.00}m.");
+            }
+        }
     }
 
     private void AlignHeadHeightToGoiRig(
@@ -573,6 +643,84 @@ public class SkeletonRetargeter : MonoBehaviour
             Quaternion goiNowInRig = invGoiRefRot * m.GoiBone.rotation;
             Quaternion deltaInRig = goiNowInRig * Quaternion.Inverse(m.GoiBindRotationInRig);
             m.CustomBone.rotation = goiRefRot * (deltaInRig * m.CustomBindRotationInRig);
+        }
+
+        // Shift ONLY the instantiated equipmentPrefab child (never PlayerEquipment itself!) so GoI's layered/additive
+        // tool swing animations on Spanner/Pipe Wrench/DynaBuff/Fire Ext never accumulate drift or float away!
+        var animLogic = _playerRig.animationLogic;
+        if (animLogic != null && animLogic.equipmentPrefab != null && _goiRightHand != null && _customRightHand != null)
+        {
+            var eqTransform = animLogic.equipmentTransform != null ? animLogic.equipmentTransform : _goiEquipmentTransform;
+            var prefabTransform = animLogic.equipmentPrefab.transform;
+
+            if (_playerGraphics != null && _playerGraphics.firstPerson)
+            {
+                prefabTransform.localPosition = Vector3.zero;
+            }
+            else if (eqTransform != null)
+            {
+                // Some GoI swing animations (Spanner, Pipe Wrench, DynaBuff) keyframe PlayerEquipment.localPosition
+                // to a huge ~1.2m offset (e.g. (1.0, -0.4, 0.5)) mid-swing. Keep the last sane palm grip offset (< 0.30m)
+                // so the tool stays solidly in the custom character's hand throughout the entire swing!
+                var eqLocal = eqTransform.localPosition;
+                if (eqLocal.sqrMagnitude < 0.09f)
+                {
+                    _lastSaneEqLocalOffset = eqLocal;
+                    Vector3 handOffset = _customRightHand.position - _goiRightHand.position;
+                    prefabTransform.position = eqTransform.position + handOffset;
+                }
+                else
+                {
+                    prefabTransform.position = _customRightHand.position + _goiRightHand.TransformVector(_lastSaneEqLocalOffset);
+                }
+
+                // Keep BOTH activeEffectInstance (using tool on component) and inActiveEffectInstance (using tool in air / miss,
+                // e.g. Fire Extinguisher sprayed in mid-air) synced to the tool in hand!
+                var eqEffect = animLogic.equipmentEffect;
+                if (eqEffect != null)
+                {
+                    var targetTr = eqEffect.effectLocator != null ? eqEffect.effectLocator : prefabTransform;
+                    SyncEquipmentEffect(eqEffect.activeEffectInstance, prefabTransform, targetTr);
+                    SyncEquipmentEffect(eqEffect.inActiveEffectInstance, prefabTransform, targetTr);
+                }
+
+                if (DebugToolLogging && Time.unscaledTime >= _nextToolDebugLogTime)
+                {
+                    _nextToolDebugLogTime = Time.unscaledTime + 0.25f;
+                    var invRig = _goiRefTransform;
+                    var goiHandLocal = invRig.InverseTransformPoint(_goiRightHand.position);
+                    var custHandLocal = invRig.InverseTransformPoint(_customRightHand.position);
+                    var eqTrLocal = invRig.InverseTransformPoint(eqTransform.position);
+                    var prefabLocal = invRig.InverseTransformPoint(prefabTransform.position);
+                    string meshInfo = "none";
+                    if (animLogic.equipmentRenderers != null && animLogic.equipmentRenderers.Length > 0 && animLogic.equipmentRenderers[0] != null)
+                    {
+                        var r0 = animLogic.equipmentRenderers[0];
+                        meshInfo = $"{r0.name} center={invRig.InverseTransformPoint(r0.bounds.center)}";
+                    }
+                    string fxInfo = "none";
+                    if (eqEffect != null)
+                    {
+                        var locStr = eqEffect.effectLocator != null ? invRig.InverseTransformPoint(eqEffect.effectLocator.position).ToString() : "null";
+                        var instStr = eqEffect.activeEffectInstance != null
+                            ? $"{invRig.InverseTransformPoint(eqEffect.activeEffectInstance.transform.position)} (parent={eqEffect.activeEffectInstance.transform.parent?.name})"
+                            : "null";
+                        fxInfo = $"loc={locStr} active={instStr}";
+                    }
+                    CustomKit.Log($"[ToolDebug] prefab={animLogic.equipmentPrefab.name} eqParent={eqTransform.parent?.name} goiHand={goiHandLocal} custHand={custHandLocal} eqTr={eqTrLocal} eqTrLocalPos={eqTransform.localPosition} prefabPos={prefabLocal} mesh=({meshInfo}) fx=({fxInfo})");
+                }
+            }
+        }
+    }
+
+    private static void SyncEquipmentEffect(EffectSystem effectInstance, Transform prefabTransform, Transform targetTr)
+    {
+        if (effectInstance == null || targetTr == null) return;
+        var fxTr = effectInstance.transform;
+        if (!fxTr.IsChildOf(prefabTransform) || (fxTr.position - targetTr.position).sqrMagnitude > 0.16f)
+        {
+            fxTr.position = targetTr.position;
+            fxTr.rotation = targetTr.rotation;
         }
     }
 

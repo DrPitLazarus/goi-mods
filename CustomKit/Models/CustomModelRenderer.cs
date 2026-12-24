@@ -1,4 +1,5 @@
 using HarmonyLib;
+using Muse.Goi2.Entity;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -13,12 +14,50 @@ namespace CustomKit.Models;
 public class CustomModelController : MonoBehaviour
 {
     private static readonly List<CustomModelController> ActiveControllers = new List<CustomModelController>();
+    public static event Action<CustomModelController> OnModelChanged;
 
     public PlayerGraphics PlayerGraphics { get; private set; }
     public int BoundUserId { get; private set; } = -1;
     public bool IsPreviewAvatar { get; set; } = false;
     public string ActiveModelId => _activeDescriptor?.ModelId;
     public bool HasActiveCustomModel => _activeDescriptor != null && _customInstance != null;
+
+    /// <summary>
+    /// Returns the vertical camera Y offset (relative to vanilla GoI's 1.54m portrait camera height)
+    /// needed to center the bust/portrait camera on this custom model's head, or 0f if vanilla.
+    /// </summary>
+    public float GetPortraitCameraYOffset()
+    {
+        if (!HasActiveCustomModel || PlayerGraphics == null) return 0f;
+
+        var retargeter = _customInstance.GetComponent<SkeletonRetargeter>();
+        if (retargeter != null && retargeter.CustomHeadBindHeight > 0.1f)
+        {
+            return retargeter.CustomHeadBindHeight - retargeter.GoiHeadBindHeight;
+        }
+
+        // Fallback for static OBJ / non-retargeted models: estimate head height from renderer bounds
+        if (_customRenderers != null && _customRenderers.Length > 0)
+        {
+            bool hasBounds = false;
+            var worldBounds = new Bounds();
+            for (int i = 0; i < _customRenderers.Length; i++)
+            {
+                var r = _customRenderers[i];
+                if (r == null) continue;
+                if (!hasBounds) { worldBounds = r.bounds; hasBounds = true; }
+                else worldBounds.Encapsulate(r.bounds);
+            }
+            if (hasBounds)
+            {
+                float topLocalY = PlayerGraphics.transform.InverseTransformPoint(worldBounds.max).y;
+                float estHeadY = topLocalY * 0.88f;
+                return estHeadY - 1.54f;
+            }
+        }
+
+        return 0f;
+    }
 
     private CustomModelDescriptor _activeDescriptor;
     private GameObject _customInstance;
@@ -178,6 +217,7 @@ public class CustomModelController : MonoBehaviour
 
         DestroyCustomInstance();
         RestoreVanillaRenderers();
+        OnModelChanged?.Invoke(this);
     }
 
     internal void OnRigLoaded()
@@ -323,12 +363,18 @@ public class CustomModelController : MonoBehaviour
 
         SuppressVanillaRenderers();
         SyncVisibilityAndLayer();
+        OnModelChanged?.Invoke(this);
     }
 
     private void DestroyCustomInstance()
     {
         if (_customInstance != null)
         {
+            var retargeter = _customInstance.GetComponent<SkeletonRetargeter>();
+            if (retargeter != null)
+            {
+                retargeter.RestoreEquipmentOffset();
+            }
             Destroy(_customInstance);
             _customInstance = null;
         }
@@ -839,12 +885,59 @@ internal static class CustomModelRendererPatches
     [HarmonyPostfix]
     private static void OnStatsScreenActivate(UIStatsScreen __instance)
     {
-        if (__instance == null || __instance.graphics == null || CustomKitManager.SyncService == null) return;
+        ApplyLocalStatsAvatar(__instance);
+    }
+
+    [HarmonyPatch(typeof(UIStatsScreen), nameof(UIStatsScreen.ViewClassPanel))]
+    [HarmonyPostfix]
+    private static void OnStatsScreenViewClass(UIStatsScreen __instance)
+    {
+        ApplyLocalStatsAvatar(__instance);
+    }
+
+    private static void ApplyLocalStatsAvatar(UIStatsScreen screen)
+    {
+        if (screen == null || screen.graphics == null || CustomKitManager.SyncService == null) return;
 
         int userId = CustomKitManager.SyncService.GetLocalUserId();
         if (userId <= 0) return;
 
-        var ctrl = CustomModelController.GetOrAdd(__instance.graphics);
+        var ctrl = CustomModelController.GetOrAdd(screen.graphics);
+        ctrl.BindUser(userId, isPreview: true);
+        CustomKitManager.SyncService.ApplyCachedOrFetchForUser(userId, ctrl);
+    }
+
+    /// <summary>
+    /// Hooks PlayerGraphics.BuildAvatar(AvatarEntityImpl, Vector3), used by BOTH PvP (UIMatchCompleteState)
+    /// and PvE/Coop (UICoopMatchCompleteState) Match End victory podiums to spawn winning crew avatars!
+    /// </summary>
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.BuildAvatar), new Type[] { typeof(AvatarEntityImpl), typeof(Vector3) })]
+    [HarmonyPostfix]
+    private static void OnBuildAvatar(AvatarEntityImpl fromEntity, PlayerGraphics __result)
+    {
+        if (__result == null || fromEntity == null || fromEntity.Id <= 0 || CustomKitManager.SyncService == null)
+        {
+            return;
+        }
+
+        var ctrl = CustomModelController.GetOrAdd(__result);
+        ctrl.BindUser(fromEntity.Id, isPreview: true);
+        CustomKitManager.SyncService.ApplyCachedOrFetchForUser(fromEntity.Id, ctrl);
+    }
+
+    [HarmonyPatch(typeof(UIPublicProfilePopup), nameof(UIPublicProfilePopup.SetAvatar))]
+    [HarmonyPostfix]
+    private static void OnPublicProfileSetAvatar(UIPublicProfilePopup __instance, PlayerGraphics graphics)
+    {
+        if (__instance == null || graphics == null || CustomKitManager.SyncService == null) return;
+
+        int userId = (__instance.currentUser != null && __instance.currentUser.Id > 0)
+            ? __instance.currentUser.Id
+            : CustomKitManager.SyncService.GetLocalUserId();
+
+        if (userId <= 0) return;
+
+        var ctrl = CustomModelController.GetOrAdd(graphics);
         ctrl.BindUser(userId, isPreview: true);
         CustomKitManager.SyncService.ApplyCachedOrFetchForUser(userId, ctrl);
     }

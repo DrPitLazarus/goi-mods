@@ -149,16 +149,16 @@ public static class GlbLoader
         BuildNodeHierarchy(ctx, rootGo.transform);
         BuildMeshesAndSkins(ctx);
 
-        // Auto-normalize height for GLB models by default (unless explicitly turned off in model.json
-        // or the user supplied a custom non-default scale)
-        bool shouldAutoScale = config != null && config.AutoScaleSpecified
-            ? config.AutoScale
-            : (config == null || config.Scale == Vector3.one);
+        // Preserve original real-world model height by default:
+        // only auto-fix unit scale mistakes (e.g. cm 100x / mm 1000x / 0.01x exports) and ground feet at y=0,
+        // unless model.json explicitly sets "autoScale": true to force TargetHeight.
+        bool forceTargetHeight = config != null && config.AutoScaleSpecified && config.AutoScale;
+        bool allowUnitNormalization = config == null || !config.AutoScaleSpecified || config.AutoScale;
 
-        if (shouldAutoScale)
+        if (allowUnitNormalization)
         {
             var targetHeight = (config != null && config.TargetHeight > 0.05f) ? config.TargetHeight : 1.75f;
-            NormalizeTemplateBounds(rootGo, targetHeight);
+            NormalizeTemplateBounds(rootGo, targetHeight, forceTargetHeight);
         }
 
         CustomKit.Log($"Loaded GLB model '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} materials, {ctx.Textures.Length} textures).");
@@ -1015,7 +1015,7 @@ public static class GlbLoader
         return result;
     }
 
-    private static void NormalizeTemplateBounds(GameObject rootGo, float targetHeight)
+    private static void NormalizeTemplateBounds(GameObject rootGo, float targetHeight, bool forceTargetHeight)
     {
         var bounds = new Bounds();
         bool hasBounds = false;
@@ -1076,14 +1076,37 @@ public static class GlbLoader
 
         CustomKit.Log($"GLB measured rendered bounds: size={bounds.size} min={bounds.min} max={bounds.max}");
 
-        // Rescale whenever height differs meaningfully from target human height
-        float ratio = targetHeight / bounds.size.y;
-        bool needsScale = ratio < 0.96f || ratio > 1.04f;
-        bool needsGroundShift = Mathf.Abs(bounds.min.y) > 0.02f;
+        float scaleFactor = 1f;
+        if (forceTargetHeight)
+        {
+            float ratio = targetHeight / bounds.size.y;
+            if (ratio < 0.96f || ratio > 1.04f)
+            {
+                scaleFactor = ratio;
+            }
+        }
+        else
+        {
+            // Preserve authentic character height when already in realistic meter range (0.30m - 3.50m).
+            // Only correct obvious unit-scale mismatches (e.g. cm 0.01x / 100x or mm 0.001x / 1000x) by powers of 10!
+            float h = bounds.size.y;
+            if (h < 0.30f)
+            {
+                while (h * scaleFactor < 0.30f && scaleFactor < 10000f) scaleFactor *= 10f;
+            }
+            else if (h > 3.50f)
+            {
+                while (h * scaleFactor > 3.50f && scaleFactor > 0.0001f) scaleFactor *= 0.1f;
+            }
+        }
+
+        bool needsScale = Mathf.Abs(scaleFactor - 1f) > 0.001f;
+        bool needsGroundShift = Mathf.Abs(bounds.min.y * scaleFactor) > 0.02f ||
+                                Mathf.Abs(bounds.center.x * scaleFactor) > 0.05f ||
+                                Mathf.Abs(bounds.center.z * scaleFactor) > 0.05f;
 
         if (!needsScale && !needsGroundShift) return;
 
-        float scaleFactor = needsScale ? ratio : 1f;
         Vector3 shift = new Vector3(-bounds.center.x, -bounds.min.y, -bounds.center.z) * scaleFactor;
 
         // Wrap direct children under a normalizing pivot so bone hierarchy inside stays clean
@@ -1103,7 +1126,7 @@ public static class GlbLoader
 
         normalizer.transform.localScale = Vector3.one * scaleFactor;
         normalizer.transform.localPosition = shift;
-        CustomKit.Log($"Auto-normalized GLB height from {bounds.size.y:0.0000}m to {bounds.size.y * scaleFactor:0.00}m (scale={scaleFactor:0.000}).");
+        CustomKit.Log($"GLB height={bounds.size.y * scaleFactor:0.00}m (original={bounds.size.y:0.0000}m, scale={scaleFactor:0.000}, forceTarget={forceTargetHeight}).");
     }
 
     private static Bounds TransformBounds(Transform meshTransform, Transform rootTransform, Bounds localBounds)

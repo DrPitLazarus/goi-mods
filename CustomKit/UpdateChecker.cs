@@ -193,6 +193,11 @@ public class UpdateChecker : MonoBehaviour
                 HandleShadingCommand(rest);
                 break;
 
+            case "debugtool":
+                SkeletonRetargeter.DebugToolLogging = !SkeletonRetargeter.DebugToolLogging;
+                CustomKit.SendConsoleChatMessage($"[CustomKit] Tool alignment debug logging {(SkeletonRetargeter.DebugToolLogging ? "ON" : "OFF")}.");
+                break;
+
             case "dumpbones":
                 HandleDumpBonesCommand();
                 break;
@@ -225,6 +230,7 @@ public class UpdateChecker : MonoBehaviour
             "/customkit shading <auto|diffuse|unlit> - Switch GLB shading mode\n" +
             "/customkit folder - Open local Models/ folder\n" +
             "/customkit dumpbones - Log GoI PlayerRig bone names for rigging\n" +
+            "/customkit debugtool - Toggle tool/effect position debug logging\n" +
             "/customkit status | github | update");
     }
 

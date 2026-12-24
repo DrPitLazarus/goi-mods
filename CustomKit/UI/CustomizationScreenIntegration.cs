@@ -1,6 +1,7 @@
 using CustomKit.Models;
 using HarmonyLib;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using TMPro;
@@ -20,7 +21,10 @@ public class CustomModelTabView : MonoBehaviour
     private Button _tabButton;
     private GameObject _customModelBlock;
     private Button _itemButtonTemplate;
-    private Transform _listContainer;
+    private Transform _outerContainer;
+    private Transform _scrollContent;
+    private ScrollRect _scrollRect;
+    private GameObject _scrollViewObject;
     private TextMeshProUGUI _statusLabel;
 
     private readonly List<Button> _modelButtons = new List<Button>();
@@ -60,6 +64,7 @@ public class CustomModelTabView : MonoBehaviour
         {
             CustomKitManager.SyncService.OnSyncStateChanged -= HandleLibraryOrSyncChanged;
         }
+        CustomModelController.OnModelChanged -= HandleControllerModelChanged;
     }
 
     private void SubscribeEvents()
@@ -73,6 +78,16 @@ public class CustomModelTabView : MonoBehaviour
         {
             CustomKitManager.SyncService.OnSyncStateChanged -= HandleLibraryOrSyncChanged;
             CustomKitManager.SyncService.OnSyncStateChanged += HandleLibraryOrSyncChanged;
+        }
+        CustomModelController.OnModelChanged -= HandleControllerModelChanged;
+        CustomModelController.OnModelChanged += HandleControllerModelChanged;
+    }
+
+    private void HandleControllerModelChanged(CustomModelController ctrl)
+    {
+        if (_screen != null && ctrl != null && ctrl.PlayerGraphics == _screen.graphics)
+        {
+            SchedulePortraitCameraUpdate();
         }
     }
 
@@ -159,17 +174,17 @@ public class CustomModelTabView : MonoBehaviour
 
         if (foundSampleBtn != null)
         {
-            _listContainer = foundSampleBtn.transform.parent;
+            _outerContainer = foundSampleBtn.transform.parent;
             // Keep the cloned sample button inactive as our template (do NOT destroy header/spacer/background siblings!)
             _itemButtonTemplate = foundSampleBtn;
             _itemButtonTemplate.name = "CustomKit_ModelButtonTemplate";
             _itemButtonTemplate.gameObject.SetActive(false);
 
-            // Only remove any OTHER pre-existing Button siblings inside _listContainer (leaving headers/labels/spacers intact)
+            // Only remove any OTHER pre-existing Button siblings inside _outerContainer (leaving headers/labels/spacers intact)
             var toDestroy = new List<GameObject>();
-            for (int i = 0; i < _listContainer.childCount; i++)
+            for (int i = 0; i < _outerContainer.childCount; i++)
             {
-                var child = _listContainer.GetChild(i);
+                var child = _outerContainer.GetChild(i);
                 if (child == _itemButtonTemplate.transform) continue;
                 if (_statusLabel != null && (child == _statusLabel.transform || _statusLabel.transform.IsChildOf(child))) continue;
                 if (child.GetComponent<Button>() != null)
@@ -185,7 +200,7 @@ public class CustomModelTabView : MonoBehaviour
         else if (sampleBtnSource != null)
         {
             // Fallback: clone _screen.sampleVoiceButton directly and place inside _statusLabel's parent or _customModelBlock
-            _listContainer = _statusLabel != null ? _statusLabel.transform.parent : _customModelBlock.transform;
+            _outerContainer = _statusLabel != null ? _statusLabel.transform.parent : _customModelBlock.transform;
             _itemButtonTemplate = Instantiate(sampleBtnSource);
             _itemButtonTemplate.name = "CustomKit_ModelButtonTemplate";
             _itemButtonTemplate.transform.SetParent(_customModelBlock.transform, false);
@@ -193,34 +208,172 @@ public class CustomModelTabView : MonoBehaviour
         }
         else
         {
-            _listContainer = _customModelBlock.transform;
+            _outerContainer = _customModelBlock.transform;
             CustomKit.LogWarning("Could not find sampleVoiceButton template; model list buttons will not render.");
         }
 
-        // Configure status label so it wraps cleanly below the buttons without pushing the layout upward
+        // Build a scrollable viewport + scrollbar inside _outerContainer sized to match GoI's native button column width
+        float scrollWidth = BuildScrollableModelList();
+
+        // Configure status label so it fits cleanly inside the column above SAVE CHANGES
         if (_statusLabel != null)
         {
             _statusLabel.enableWordWrapping = true;
-            _statusLabel.fontSize = Mathf.Min(_statusLabel.fontSize > 0 ? _statusLabel.fontSize : 15f, 14f);
+            _statusLabel.fontSize = Mathf.Min(_statusLabel.fontSize > 0 ? _statusLabel.fontSize : 14f, 13f);
             _statusLabel.alignment = TextAlignmentOptions.TopLeft;
             var le = _statusLabel.GetComponent<LayoutElement>() ?? _statusLabel.gameObject.AddComponent<LayoutElement>();
-            le.minHeight = 56f;
-            le.preferredHeight = 72f;
+            le.minWidth = scrollWidth;
+            le.preferredWidth = scrollWidth;
+            le.flexibleWidth = 0f;
+            le.minHeight = 34f;
+            le.preferredHeight = 42f;
             le.flexibleHeight = 0f;
         }
 
         // Log container hierarchy & layout components for diagnostics
         var layoutInfo = new System.Text.StringBuilder();
-        layoutInfo.Append($"CustomModelBlock built: listContainer='{_listContainer?.name}', hasButtonTemplate={_itemButtonTemplate != null}, hasStatusLabel={_statusLabel != null}. Hierarchy:");
+        layoutInfo.Append($"CustomModelBlock built: outerContainer='{_outerContainer?.name}', hasScroll={_scrollRect != null}, hasButtonTemplate={_itemButtonTemplate != null}, hasStatusLabel={_statusLabel != null}. Hierarchy:");
         AppendUiTree(_customModelBlock.transform, 0, layoutInfo);
         CustomKit.Log(layoutInfo.ToString());
 
-        // Create static action buttons (Vanilla, Refresh, Open Folder)
-        _vanillaButton = CreateActionButton("Vanilla (Default)", OnSelectVanillaClicked);
-        _refreshButton = CreateActionButton("[Refresh Models]", OnRefreshClicked);
-        _openFolderButton = CreateActionButton("[Open Models Folder]", OnOpenFolderClicked);
+        // Create static buttons: Vanilla lives inside the scroll list; Refresh & Open Folder stay pinned below it
+        _vanillaButton = CreateActionButton("Vanilla (Default)", OnSelectVanillaClicked, _scrollContent);
+        _refreshButton = CreateActionButton("[Refresh Models]", OnRefreshClicked, _outerContainer);
+        _openFolderButton = CreateActionButton("[Open Models Folder]", OnOpenFolderClicked, _outerContainer);
 
         UpdateStatusText();
+    }
+
+    private float BuildScrollableModelList()
+    {
+        if (_outerContainer == null) return 300f;
+
+        // Match GoI's native button width EXACTLY (300px) so the left & right edges align flush with footer buttons,
+        // and dock the 8px brass scrollbar neatly outside the right edge!
+        float buttonWidth = 300f;
+        if (_itemButtonTemplate != null)
+        {
+            var tplLe = _itemButtonTemplate.GetComponent<LayoutElement>();
+            var tplRt = _itemButtonTemplate.GetComponent<RectTransform>();
+            if (tplLe != null && tplLe.preferredWidth > 50f) buttonWidth = tplLe.preferredWidth;
+            else if (tplRt != null && tplRt.sizeDelta.x > 50f) buttonWidth = tplRt.sizeDelta.x;
+            else if (tplRt != null && tplRt.rect.width > 50f) buttonWidth = tplRt.rect.width;
+        }
+        float scrollWidth = Mathf.Clamp(buttonWidth, 240f, 380f);
+        const float scrollHeight = 250f;
+
+        // ScrollView container (exact button width & pivot so left edge matches [REFRESH MODELS] pixel-for-pixel)
+        _scrollViewObject = new GameObject("CustomKit_ModelScrollView", typeof(RectTransform), typeof(Image), typeof(ScrollRect), typeof(LayoutElement));
+        _scrollViewObject.transform.SetParent(_outerContainer, false);
+
+        var scrollBg = _scrollViewObject.GetComponent<Image>();
+        scrollBg.color = new Color(0f, 0f, 0f, 0f);
+        scrollBg.raycastTarget = true;
+
+        var scrollLe = _scrollViewObject.GetComponent<LayoutElement>();
+        scrollLe.minWidth = scrollWidth;
+        scrollLe.preferredWidth = scrollWidth;
+        scrollLe.flexibleWidth = 0f;
+        scrollLe.minHeight = 180f;
+        scrollLe.preferredHeight = scrollHeight;
+        scrollLe.flexibleHeight = 0f;
+
+        var scrollRt = _scrollViewObject.GetComponent<RectTransform>();
+        if (_itemButtonTemplate != null && _itemButtonTemplate.GetComponent<RectTransform>() is RectTransform tplRect)
+        {
+            scrollRt.pivot = tplRect.pivot;
+        }
+        scrollRt.sizeDelta = new Vector2(scrollWidth, scrollHeight);
+
+        // Viewport with RectMask2D: full [0..scrollWidth] with zero offsets so buttons never indent
+        var viewportObj = new GameObject("Viewport", typeof(RectTransform), typeof(RectMask2D), typeof(Image));
+        viewportObj.transform.SetParent(_scrollViewObject.transform, false);
+        var viewportRt = viewportObj.GetComponent<RectTransform>();
+        viewportRt.anchorMin = Vector2.zero;
+        viewportRt.anchorMax = Vector2.one;
+        viewportRt.offsetMin = Vector2.zero;
+        viewportRt.offsetMax = Vector2.zero;
+
+        var viewportImg = viewportObj.GetComponent<Image>();
+        viewportImg.color = new Color(0f, 0f, 0f, 0f);
+        viewportImg.raycastTarget = true;
+
+        // Content container (grows vertically to fit any number of models)
+        var contentObj = new GameObject("Content", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+        contentObj.transform.SetParent(viewportObj.transform, false);
+        var contentRt = contentObj.GetComponent<RectTransform>();
+        contentRt.anchorMin = new Vector2(0f, 1f);
+        contentRt.anchorMax = new Vector2(1f, 1f);
+        contentRt.pivot = new Vector2(0.5f, 1f);
+        contentRt.anchoredPosition = Vector2.zero;
+        contentRt.sizeDelta = Vector2.zero;
+
+        var vlg = contentObj.GetComponent<VerticalLayoutGroup>();
+        vlg.childAlignment = TextAnchor.UpperLeft;
+        vlg.spacing = 4f;
+        vlg.padding = new RectOffset(0, 0, 0, 0);
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        var fitter = contentObj.GetComponent<ContentSizeFitter>();
+        fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        // Vertical Scrollbar docked outside the right edge of the 300px column (4px gap) so it never squeezes or shifts buttons
+        var sbObj = new GameObject("ScrollbarVertical", typeof(RectTransform), typeof(Image), typeof(Scrollbar));
+        sbObj.transform.SetParent(_scrollViewObject.transform, false);
+        var sbRt = sbObj.GetComponent<RectTransform>();
+        sbRt.anchorMin = new Vector2(1f, 0f);
+        sbRt.anchorMax = new Vector2(1f, 1f);
+        sbRt.pivot = new Vector2(0f, 0.5f);
+        sbRt.sizeDelta = new Vector2(8f, 0f);
+        sbRt.anchoredPosition = new Vector2(4f, 0f);
+
+        var sbBg = sbObj.GetComponent<Image>();
+        sbBg.color = new Color(0.08f, 0.08f, 0.08f, 0.65f);
+
+        var slideArea = new GameObject("SlidingArea", typeof(RectTransform));
+        slideArea.transform.SetParent(sbObj.transform, false);
+        var slideRt = slideArea.GetComponent<RectTransform>();
+        slideRt.anchorMin = Vector2.zero;
+        slideRt.anchorMax = Vector2.one;
+        slideRt.offsetMin = new Vector2(1f, 2f);
+        slideRt.offsetMax = new Vector2(-1f, -2f);
+
+        var handleObj = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+        handleObj.transform.SetParent(slideArea.transform, false);
+        var handleRt = handleObj.GetComponent<RectTransform>();
+        handleRt.anchorMin = Vector2.zero;
+        handleRt.anchorMax = Vector2.one;
+        handleRt.offsetMin = Vector2.zero;
+        handleRt.offsetMax = Vector2.zero;
+
+        var handleImg = handleObj.GetComponent<Image>();
+        handleImg.color = new Color(0.76f, 0.62f, 0.36f, 0.9f);
+
+        var scrollbar = sbObj.GetComponent<Scrollbar>();
+        scrollbar.direction = Scrollbar.Direction.BottomToTop;
+        scrollbar.handleRect = handleRt;
+        scrollbar.targetGraphic = handleImg;
+
+        // Wire ScrollRect
+        _scrollRect = _scrollViewObject.GetComponent<ScrollRect>();
+        _scrollRect.horizontal = false;
+        _scrollRect.vertical = true;
+        _scrollRect.movementType = ScrollRect.MovementType.Clamped;
+        _scrollRect.inertia = true;
+        _scrollRect.decelerationRate = 0.135f;
+        _scrollRect.scrollSensitivity = 32f;
+        _scrollRect.viewport = viewportRt;
+        _scrollRect.content = contentRt;
+        _scrollRect.verticalScrollbar = scrollbar;
+        _scrollRect.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+        _scrollRect.verticalScrollbarSpacing = 0f;
+
+        _scrollContent = contentObj.transform;
+        return scrollWidth;
     }
 
     private static void AppendUiTree(Transform t, int depth, System.Text.StringBuilder sb)
@@ -243,23 +396,33 @@ public class CustomModelTabView : MonoBehaviour
         }
     }
 
-    private Button CreateActionButton(string label, Action onClick)
+    private Button CreateActionButton(string label, Action onClick, Transform parent)
     {
-        if (_itemButtonTemplate == null || _listContainer == null) return null;
+        if (_itemButtonTemplate == null || parent == null) return null;
 
         var btn = Instantiate(_itemButtonTemplate);
         btn.name = "CustomKit_Btn_" + label;
-        btn.transform.SetParent(_listContainer, false);
+        btn.transform.SetParent(parent, false);
         btn.onClick = new Button.ButtonClickedEvent();
         btn.onClick.AddListener(() => onClick?.Invoke());
         SetButtonLabel(btn, label);
+        EnsureButtonLayoutHeight(btn, 32f);
         btn.gameObject.SetActive(true);
         return btn;
     }
 
+    private static void EnsureButtonLayoutHeight(Button btn, float height)
+    {
+        if (btn == null) return;
+        var le = btn.GetComponent<LayoutElement>() ?? btn.gameObject.AddComponent<LayoutElement>();
+        le.minHeight = height;
+        le.preferredHeight = height;
+        le.flexibleHeight = 0f;
+    }
+
     public void RebuildModelButtons()
     {
-        if (_itemButtonTemplate == null || _listContainer == null) return;
+        if (_itemButtonTemplate == null || _scrollContent == null) return;
 
         // Destroy previous dynamic model buttons
         for (int i = 0; i < _modelButtons.Count; i++)
@@ -278,7 +441,8 @@ public class CustomModelTabView : MonoBehaviour
 
         if (_vanillaButton != null)
         {
-            _vanillaButton.transform.SetAsLastSibling();
+            _vanillaButton.transform.SetParent(_scrollContent, false);
+            _vanillaButton.transform.SetAsFirstSibling();
         }
 
         for (int i = 0; i < models.Count; i++)
@@ -286,7 +450,7 @@ public class CustomModelTabView : MonoBehaviour
             var desc = models[i];
             var btn = Instantiate(_itemButtonTemplate);
             btn.name = $"CustomKit_Model_{i}_{desc.DisplayName}";
-            btn.transform.SetParent(_listContainer, false);
+            btn.transform.SetParent(_scrollContent, false);
             btn.onClick = new Button.ButtonClickedEvent();
 
             var captured = desc;
@@ -295,6 +459,7 @@ public class CustomModelTabView : MonoBehaviour
             var originTag = desc.Source == CustomModelSource.Local ? "Local" : "Server";
             var labelText = $"{desc.DisplayName}  [{originTag} - {desc.GetFormatLabel()}]";
             SetButtonLabel(btn, labelText);
+            EnsureButtonLayoutHeight(btn, 32f);
             btn.gameObject.SetActive(true);
             btn.transform.SetAsLastSibling();
 
@@ -302,14 +467,19 @@ public class CustomModelTabView : MonoBehaviour
             _modelButtonIds.Add(desc.ModelId);
         }
 
+        // Order outer panel: Header -> ScrollView -> Refresh -> Open Folder -> Status
+        if (_scrollViewObject != null) _scrollViewObject.transform.SetAsLastSibling();
         if (_refreshButton != null) _refreshButton.transform.SetAsLastSibling();
         if (_openFolderButton != null) _openFolderButton.transform.SetAsLastSibling();
         if (_statusLabel != null) _statusLabel.transform.SetAsLastSibling();
 
-        var containerRect = _listContainer as RectTransform;
-        if (containerRect != null)
+        if (_scrollContent is RectTransform contentRect)
         {
-            LayoutRebuilder.ForceRebuildLayoutImmediate(containerRect);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(contentRect);
+        }
+        if (_outerContainer is RectTransform outerRect)
+        {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(outerRect);
         }
 
         HighlightEquippedButton();
@@ -393,6 +563,7 @@ public class CustomModelTabView : MonoBehaviour
         {
             var ctrl = CustomModelController.GetOrAdd(_screen.graphics);
             ctrl.ClearCustomModel(clearPending: true);
+            SchedulePortraitCameraUpdate();
         }
 
         HighlightEquippedButton();
@@ -412,6 +583,7 @@ public class CustomModelTabView : MonoBehaviour
             if (!CustomKit.IsNullOrWhiteSpace(descriptor.LocalPath))
             {
                 ctrl.ApplyModel(descriptor);
+                SchedulePortraitCameraUpdate();
             }
         }
 
@@ -518,6 +690,36 @@ public class CustomModelTabView : MonoBehaviour
         {
             sync.ApplyCachedOrFetchForUser(targetUserId, ctrl);
         }
+        SchedulePortraitCameraUpdate();
+    }
+
+    /// <summary>
+    /// Adjusts the bust/portrait close-up camera height to match the active custom model's actual head height
+    /// (preserving short/tall characters without stretching them).
+    /// </summary>
+    public void SchedulePortraitCameraUpdate()
+    {
+        if (_screen == null || !_screen.Activated || _screen.isFullView) return;
+        StartCoroutine(ApplyPortraitCameraHeightCoroutine());
+    }
+
+    private IEnumerator ApplyPortraitCameraHeightCoroutine()
+    {
+        // Wait for vanilla ZoomCameraIn's WaitForEndOfFrame() to finish setting CameraControl.TargetPosition
+        yield return new WaitForEndOfFrame();
+        yield return null;
+
+        if (_screen == null || !_screen.Activated || _screen.isFullView || _screen.avatar == null || _screen.graphics == null)
+        {
+            yield break;
+        }
+
+        var ctrl = _screen.graphics.GetComponent<CustomModelController>();
+        float yOffset = (ctrl != null && ctrl.HasActiveCustomModel) ? ctrl.GetPortraitCameraYOffset() : 0f;
+        float targetY = Mathf.Clamp(1.54f + yOffset, 0.35f, 2.80f);
+
+        CameraControl.TargetPosition = _screen.avatar.transform.TransformPoint(new Vector3(-0.6f, targetY, 1.6f));
+        CameraControl.Rotation = _screen.avatar.transform.rotation * Quaternion.AngleAxis(152f, Vector3.up);
     }
 
     private static void SetButtonLabel(Button btn, string text)
@@ -526,6 +728,8 @@ public class CustomModelTabView : MonoBehaviour
         var tmp = btn.GetComponentInChildren<TextMeshProUGUI>(true);
         if (tmp != null)
         {
+            tmp.enableWordWrapping = false;
+            tmp.overflowMode = TextOverflowModes.Ellipsis;
             tmp.text = text;
             return;
         }
@@ -596,6 +800,18 @@ internal static class CustomizationScreenPatches
         if (tabView != null)
         {
             tabView.ApplyPreviewAvatarModel();
+        }
+    }
+
+    [HarmonyPatch(typeof(UICharacterCustomizationScreen), nameof(UICharacterCustomizationScreen.OnViewPortrait))]
+    [HarmonyPostfix]
+    private static void OnViewPortrait(UICharacterCustomizationScreen __instance)
+    {
+        if (__instance == null) return;
+        var tabView = __instance.GetComponent<CustomModelTabView>();
+        if (tabView != null)
+        {
+            tabView.SchedulePortraitCameraUpdate();
         }
     }
 }
