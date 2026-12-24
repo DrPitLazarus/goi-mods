@@ -87,6 +87,11 @@ Tip: Set `"autoScale": true` to automatically scale any OBJ model to human heigh
 - `/customkit reload` — Rescan `Models/` folder & refresh server catalog
 - `/customkit sync` — Force immediate multiplayer model sync
 - `/customkit toggle` — Enable/disable custom model rendering
+- `/customkit brightness <0.2-1.5>` — Adjust custom model brightness
+- `/customkit shading <auto|diffuse|unlit>` — Switch GLB shading mode
+- `/customkit stool` — Toggle wooden step-stool for short characters (off = spin wheel from bottom)
+- `/customkit helm <stool|bottom|off>` — Set short-character helm mode
+- `/customkit physics [0.0-2.0]` — Toggle hair/skirt spring physics or set intensity
 - `/customkit folder` — Open the local `Models/` folder
 - `/customkit dumpbones` — Dump GoI's `PlayerRig` skeleton bone names to the log
 - `/customkit status` — Show version, equipped model, and sync status
@@ -103,6 +108,9 @@ Settings are generated in `BepInEx/config/CustomKit.cfg` on first run:
 - `EnableCustomModels` — Master rendering toggle (default `true`)
 - `ShowOtherPlayersCustomModels` — Render other CustomKit users' models (default `true`)
 - `HideLocalModelInFirstPerson` — Hide your own model in first-person view (default `true`)
+- `ModelBrightness` / `ModelShading` — GLB/OBJ lighting and shading mode (`Auto`, `Diffuse`, `Unlit`)
+- `HelmStepStool` / `HelmBottomWheel` — Step-stool or bottom-of-wheel steering for shorter characters
+- `EnableSpringPhysics` / `PhysicsIntensity` — Spring-bone physics for hair, skirts, dresses, ribbons, tails, and ears
 
 ## Install Instructions
 

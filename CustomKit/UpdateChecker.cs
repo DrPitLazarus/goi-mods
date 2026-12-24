@@ -197,8 +197,26 @@ public class UpdateChecker : MonoBehaviour
                 if (CustomKit.HelmStepStool != null)
                 {
                     CustomKit.HelmStepStool.Value = !CustomKit.HelmStepStool.Value;
-                    CustomKit.SendConsoleChatMessage($"[CustomKit] Helm/Gun step-stool {(CustomKit.HelmStepStool.Value ? "ENABLED" : "DISABLED")}.");
+                    if (CustomKit.HelmStepStool.Value)
+                    {
+                        CustomKit.SendConsoleChatMessage("[CustomKit] Helm/Gun step-stool ENABLED.");
+                    }
+                    else
+                    {
+                        bool bottom = CustomKit.HelmBottomWheel == null || CustomKit.HelmBottomWheel.Value;
+                        CustomKit.SendConsoleChatMessage(bottom
+                            ? "[CustomKit] Helm/Gun step-stool DISABLED (short characters will spin the Captain's Wheel from the bottom)."
+                            : "[CustomKit] Helm/Gun step-stool DISABLED.");
+                    }
                 }
+                break;
+
+            case "helm":
+                HandleHelmCommand(rest);
+                break;
+
+            case "physics":
+                HandlePhysicsCommand(rest);
                 break;
 
             case "debugtool":
@@ -236,7 +254,9 @@ public class UpdateChecker : MonoBehaviour
             "/customkit toggle - Enable/disable custom model rendering\n" +
             "/customkit brightness <0.2-1.5> - Adjust custom model brightness\n" +
             "/customkit shading <auto|diffuse|unlit> - Switch GLB shading mode\n" +
-            "/customkit stool - Toggle wooden step-stool for short characters on helm/guns\n" +
+            "/customkit stool - Toggle wooden step-stool (off = spin wheel from bottom)\n" +
+            "/customkit helm <stool|bottom|off> - Set short-character helm mode\n" +
+            "/customkit physics [0.0-2.0] - Toggle hair/skirt physics or set intensity\n" +
             "/customkit folder - Open local Models/ folder\n" +
             "/customkit dumpbones - Log GoI PlayerRig bone names for rigging\n" +
             "/customkit debugtool - Toggle tool/effect position debug logging\n" +
@@ -338,6 +358,59 @@ public class UpdateChecker : MonoBehaviour
             }
         }
         CustomKit.SendConsoleChatMessage($"[CustomKit] ModelShading set to {CustomKit.ModelShading.Value} and reloaded active models.");
+    }
+
+    private static void HandleHelmCommand(string arg)
+    {
+        if (CustomKit.HelmStepStool == null || CustomKit.HelmBottomWheel == null) return;
+        var mode = (arg ?? string.Empty).Trim().ToLowerInvariant();
+        if (mode == "stool")
+        {
+            CustomKit.HelmStepStool.Value = true;
+            CustomKit.SendConsoleChatMessage("[CustomKit] Helm mode set to STEP-STOOL (short characters stand on a wooden stool).");
+        }
+        else if (mode == "bottom")
+        {
+            CustomKit.HelmStepStool.Value = false;
+            CustomKit.HelmBottomWheel.Value = true;
+            CustomKit.SendConsoleChatMessage("[CustomKit] Helm mode set to BOTTOM-WHEEL (short characters stand on deck and spin the wheel from the bottom).");
+        }
+        else if (mode == "off" || mode == "none")
+        {
+            CustomKit.HelmStepStool.Value = false;
+            CustomKit.HelmBottomWheel.Value = false;
+            CustomKit.SendConsoleChatMessage("[CustomKit] Helm mode set to OFF (no step-stool or bottom-wheel adjustment).");
+        }
+        else
+        {
+            string cur = CustomKit.HelmStepStool.Value ? "stool" : (CustomKit.HelmBottomWheel.Value ? "bottom" : "off");
+            CustomKit.SendConsoleChatMessage($"[CustomKit] Current helm mode: {cur}. Usage: /customkit helm <stool|bottom|off>");
+        }
+    }
+
+    private static void HandlePhysicsCommand(string arg)
+    {
+        if (CustomKit.EnableSpringPhysics == null || CustomKit.PhysicsIntensity == null) return;
+
+        if (CustomKit.IsNullOrWhiteSpace(arg))
+        {
+            CustomKit.EnableSpringPhysics.Value = !CustomKit.EnableSpringPhysics.Value;
+            CustomKit.SendConsoleChatMessage(
+                $"[CustomKit] Spring-bone physics {(CustomKit.EnableSpringPhysics.Value ? "ENABLED" : "DISABLED")} (intensity={CustomKit.PhysicsIntensity.Value:0.00}).");
+            return;
+        }
+
+        float val;
+        if (float.TryParse(arg.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out val))
+        {
+            val = Mathf.Clamp(val, 0f, 2f);
+            CustomKit.PhysicsIntensity.Value = val;
+            CustomKit.EnableSpringPhysics.Value = val > 0.001f;
+            CustomKit.SendConsoleChatMessage($"[CustomKit] Spring-bone physics intensity set to {val:0.00}.");
+            return;
+        }
+
+        CustomKit.SendConsoleChatMessage("[CustomKit] Usage: /customkit physics (toggle) or /customkit physics <0.0-2.0>");
     }
 
     private static void HandleDumpBonesCommand()

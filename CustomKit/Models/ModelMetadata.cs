@@ -33,6 +33,7 @@ public class ModelTransformConfig
     public string AssetName { get; set; } // Optional specific prefab name inside an AssetBundle
     public string AttachBone { get; set; } // Optional bone path/name on PlayerRig (e.g. "Hips", "Head"). Empty = rig root.
     public bool RebindSkeleton { get; set; } = true; // Attempt to rebind/retarget SkinnedMeshRenderer bones to GoI PlayerRig
+    public bool EnablePhysics { get; set; } = true;  // Enable spring-bone physics on secondary hair/skirt/cloth chains
     public bool AutoScale { get; set; } = false; // If true, normalize height to TargetHeight (~1.75m)
     public bool AutoScaleSpecified { get; set; } = false; // Tracks whether model.json explicitly specified autoScale
     public float TargetHeight { get; set; } = 1.75f;
@@ -57,6 +58,7 @@ public class ModelTransformConfig
         cfg.AssetName = ReadString(data, "assetName", null);
         cfg.AttachBone = ReadString(data, "attachBone", null);
         cfg.RebindSkeleton = ReadBool(data, "rebindSkeleton", true);
+        cfg.EnablePhysics = ReadBool(data, "enablePhysics", true);
         if (HasKey(data, "autoScale"))
         {
             cfg.AutoScaleSpecified = true;
@@ -97,6 +99,7 @@ public class ModelTransformConfig
         if (!CustomKit.IsNullOrWhiteSpace(AssetName)) json["assetName"] = AssetName;
         if (!CustomKit.IsNullOrWhiteSpace(AttachBone)) json["attachBone"] = AttachBone;
         json["rebindSkeleton"] = RebindSkeleton;
+        json["enablePhysics"] = EnablePhysics;
         json["autoScale"] = AutoScale;
         json["targetHeight"] = (double)TargetHeight;
         json["positionOffset"] = Vector3ToJson(PositionOffset);

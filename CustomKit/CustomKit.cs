@@ -30,6 +30,9 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<float> ModelBrightness { get; private set; }
     public static ConfigEntry<string> ModelShading { get; private set; }
     public static ConfigEntry<bool> HelmStepStool { get; private set; }
+    public static ConfigEntry<bool> HelmBottomWheel { get; private set; }
+    public static ConfigEntry<bool> EnableSpringPhysics { get; private set; }
+    public static ConfigEntry<float> PhysicsIntensity { get; private set; }
     public static ConfigEntry<int> MaxDownloadSizeMB { get; private set; }
     public static ConfigEntry<float> SyncIntervalSeconds { get; private set; }
     public static ConfigEntry<string> LastEquippedModelId { get; private set; }
@@ -152,6 +155,24 @@ public class CustomKit : BaseUnityPlugin
             "HelmStepStool",
             true,
             "Give shorter custom characters a wooden step-stool when using the Captain's Wheel or guns so they can reach the controls.");
+
+        HelmBottomWheel = Config.Bind(
+            "Rendering",
+            "HelmBottomWheel",
+            true,
+            "When HelmStepStool is disabled, let shorter characters stand on the deck and spin the Captain's Wheel from the bottom rim.");
+
+        EnableSpringPhysics = Config.Bind(
+            "Rendering",
+            "EnableSpringPhysics",
+            true,
+            "Enable dynamic spring-bone physics for hair, skirts, dresses, ribbons, capes, tails, and ears.");
+
+        PhysicsIntensity = Config.Bind(
+            "Rendering",
+            "PhysicsIntensity",
+            1.0f,
+            "Multiplier (0.0 - 2.0) controlling how lively spring-bone hair/skirt physics feel.");
 
         LastEquippedModelId = Config.Bind(
             "State",

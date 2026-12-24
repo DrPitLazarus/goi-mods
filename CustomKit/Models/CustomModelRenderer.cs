@@ -327,7 +327,15 @@ public class CustomModelController : MonoBehaviour
                 // For Unity AssetBundles: try direct bone rebinding if exact GoI bones match,
                 // otherwise fall back to SkeletonRetargeter for Mixamo/Humanoid/custom rigs!
                 reboundSkeleton = TryRebindSkeletonToPlayerRig(_customInstance, playerRig);
-                if (!reboundSkeleton && _customInstance.GetComponentInChildren<SkinnedMeshRenderer>(true) != null)
+                if (reboundSkeleton && config.EnablePhysics)
+                {
+                    var spring = _customInstance.AddComponent<SpringBoneSimulator>();
+                    if (spring.Initialize(PlayerGraphics, _customInstance, null, null, drivenByRetargeter: false) == 0)
+                    {
+                        Destroy(spring);
+                    }
+                }
+                else if (!reboundSkeleton && _customInstance.GetComponentInChildren<SkinnedMeshRenderer>(true) != null)
                 {
                     var retargeter = _customInstance.AddComponent<SkeletonRetargeter>();
                     reboundSkeleton = retargeter.Initialize(playerRig, _customInstance, config);

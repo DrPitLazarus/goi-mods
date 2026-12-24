@@ -229,6 +229,9 @@ public class SkeletonRetargeter : MonoBehaviour
     private GameObject _stepStoolObject;
     private float _builtStoolHeight;
 
+    // Optional SpringBoneSimulator stepped right after humanoid retargeting & Arm IK so there is zero 1-frame lag
+    private SpringBoneSimulator _springSimulator;
+
     // Limb parent -> child pairs used to automatically align A-pose <-> T-pose rest angles
     private static readonly KeyValuePair<string, string>[] LimbAlignmentPairs =
     {
@@ -480,7 +483,19 @@ public class SkeletonRetargeter : MonoBehaviour
         // Compute static bind-pose arm length difference (GoI vs custom) so helm/gun forward offset never jiggles
         _staticArmReachDeficit = ComputeStaticArmReachDeficit(goiBindPosInRig);
 
-        CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}, armDeficit={_staticArmReachDeficit:0.00}m).");
+        // Attach & initialize dynamic spring-bone physics (hair, skirts, ribbons, tails, ears, cloth)
+        if (config == null || config.EnablePhysics)
+        {
+            _springSimulator = customInstance.GetComponent<SpringBoneSimulator>() ?? customInstance.AddComponent<SpringBoneSimulator>();
+            int springCount = _springSimulator.Initialize(_playerGraphics, customInstance, matchedPairs, usedCustomBones, drivenByRetargeter: true);
+            if (springCount == 0)
+            {
+                Destroy(_springSimulator);
+                _springSimulator = null;
+            }
+        }
+
+        CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}, armDeficit={_staticArmReachDeficit:0.00}m, springBones={_springSimulator?.SimulatedBoneCount ?? 0}).");
         return _mappings.Count >= 4;
     }
 
@@ -538,8 +553,14 @@ public class SkeletonRetargeter : MonoBehaviour
     private void UpdateMountStepStoolAndHandIK(AnimationLogic animLogic)
     {
         bool enableStool = CustomKit.HelmStepStool == null || CustomKit.HelmStepStool.Value;
-        bool isMountedOnControl = animLogic != null && (animLogic.currentHelm != null || animLogic.currentTurret != null);
+        bool enableBottomWheel = CustomKit.HelmBottomWheel == null || CustomKit.HelmBottomWheel.Value;
+        bool onHelm = animLogic != null && animLogic.currentHelm != null;
+        bool onTurret = animLogic != null && animLogic.currentTurret != null;
+        bool isMountedOnControl = onHelm || onTurret;
         float heightDeficit = (CustomHeadBindHeight > 0.1f) ? Mathf.Max(0f, GoiHeadBindHeight - CustomHeadBindHeight) : 0f;
+
+        // When step-stool is disabled, short characters on the Captain's Wheel stand on deck and spin the wheel from the BOTTOM!
+        bool useBottomWheelGrip = !enableStool && enableBottomWheel && onHelm && heightDeficit > 0.05f;
 
         // Use completely static bind-pose height & arm-reach deficits so the stool and character never jiggle
         // while the hands move around the wheel or aim a gun!
@@ -549,6 +570,11 @@ public class SkeletonRetargeter : MonoBehaviour
             float targetY = heightDeficit > 0.05f ? Mathf.Min(heightDeficit, 0.75f) : 0f;
             float targetZ = _staticArmReachDeficit;
             targetOffset = new Vector3(0f, targetY, targetZ);
+        }
+        else if (useBottomWheelGrip && _staticArmReachDeficit > 0.02f)
+        {
+            // Keep feet firmly on the deck (targetY = 0) and step slightly closer to comfortably reach the lower wheel rim
+            targetOffset = new Vector3(0f, 0f, _staticArmReachDeficit);
         }
 
         _currentMountOffset = Vector3.MoveTowards(_currentMountOffset, targetOffset, Time.deltaTime * 3.0f);
@@ -565,8 +591,29 @@ public class SkeletonRetargeter : MonoBehaviour
             _customHips.position = _goiRefTransform.TransformPoint(_customHipsBindPosInGoiRef + deltaPos + _currentMountOffset);
         }
 
-        // Solve 2-bone Arm IK so both hands physically grip the Helm wheel / Turret handles while mounted!
-        if (isMountedOnControl && enableStool)
+        // Solve 2-bone Arm IK so both hands physically grip the Helm wheel (top or bottom rim!) / Turret handles
+        if (useBottomWheelGrip && _goiLeftHand != null && _goiRightHand != null)
+        {
+            ComputeBottomWheelHandTargets(animLogic.currentHelm, out Vector3 bottomLeftTarget, out Vector3 bottomRightTarget);
+
+            Vector3 rigUp = _goiRefTransform.up;
+            Vector3 rigFwd = _goiRefTransform.forward;
+            Vector3 rigRight = _goiRefTransform.right;
+
+            if (_customLeftArm != null && _customLeftForeArm != null && _customLeftHand != null)
+            {
+                Vector3 leftElbowHint = (-rigUp * 0.72f - rigFwd * 0.42f - rigRight * 0.55f).normalized;
+                SolveTwoBoneArmIK(_customLeftArm, _customLeftForeArm, _customLeftHand, bottomLeftTarget,
+                    preserveWorldHandRot: false, elbowHintWorldDir: leftElbowHint, handForearmRollDeg: 50f);
+            }
+            if (_customRightArm != null && _customRightForeArm != null && _customRightHand != null)
+            {
+                Vector3 rightElbowHint = (-rigUp * 0.72f - rigFwd * 0.42f + rigRight * 0.55f).normalized;
+                SolveTwoBoneArmIK(_customRightArm, _customRightForeArm, _customRightHand, bottomRightTarget,
+                    preserveWorldHandRot: false, elbowHintWorldDir: rightElbowHint, handForearmRollDeg: -50f);
+            }
+        }
+        else if (isMountedOnControl && enableStool)
         {
             if (_goiLeftHand != null && _customLeftArm != null && _customLeftForeArm != null && _customLeftHand != null)
             {
@@ -603,9 +650,56 @@ public class SkeletonRetargeter : MonoBehaviour
     }
 
     /// <summary>
-    /// Analytic 2-bone Arm IK preserving the retargeted elbow bend plane and hand orientation.
+    /// Rotates GoI's top-rim left/right hand positions by 180 degrees around Helm.steeringWheel's axle.
+    /// Top-right (2 o'clock) maps to bottom-left (8 o'clock) for the custom left hand, and top-left (10 o'clock)
+    /// maps to bottom-right (4 o'clock) for the custom right hand — keeping arms uncrossed, locked to the exact
+    /// wheel rim radius & Z-plane, and moving in the exact matching clockwise/counter-clockwise spin direction!
     /// </summary>
-    private static void SolveTwoBoneArmIK(Transform upperArm, Transform foreArm, Transform hand, Vector3 targetWorldPos)
+    private void ComputeBottomWheelHandTargets(Helm helm, out Vector3 bottomLeftTarget, out Vector3 bottomRightTarget)
+    {
+        Vector3 goiL = _goiLeftHand.position;
+        Vector3 goiR = _goiRightHand.position;
+
+        Vector3 wheelCenter;
+        Vector3 wheelAxis;
+        if (helm != null && helm.steeringWheel != null)
+        {
+            wheelCenter = helm.steeringWheel.position;
+            wheelAxis = helm.steeringWheel.forward;
+            if (wheelAxis.sqrMagnitude < 1e-6f) wheelAxis = _goiRefTransform.forward;
+            wheelAxis.Normalize();
+        }
+        else
+        {
+            wheelCenter = (goiL + goiR) * 0.5f - _goiRefTransform.up * 0.30f;
+            wheelAxis = _goiRefTransform.forward.normalized;
+        }
+
+        Vector3 relL = goiL - wheelCenter;
+        Vector3 axialL = Vector3.Dot(relL, wheelAxis) * wheelAxis;
+        Vector3 radialL = relL - axialL;
+
+        Vector3 relR = goiR - wheelCenter;
+        Vector3 axialR = Vector3.Dot(relR, wheelAxis) * wheelAxis;
+        Vector3 radialR = relR - axialR;
+
+        // 180-degree rotation around the wheel axle negates the radial vector in the wheel plane while keeping exact rim depth
+        bottomLeftTarget = wheelCenter + axialR - radialR;
+        bottomRightTarget = wheelCenter + axialL - radialL;
+    }
+
+    /// <summary>
+    /// Analytic 2-bone Arm IK preserving the retargeted elbow bend plane and hand orientation,
+    /// with optional elbow pole hint and forearm supination roll for bottom-of-wheel gripping.
+    /// </summary>
+    private static void SolveTwoBoneArmIK(
+        Transform upperArm,
+        Transform foreArm,
+        Transform hand,
+        Vector3 targetWorldPos,
+        bool preserveWorldHandRot = true,
+        Vector3? elbowHintWorldDir = null,
+        float handForearmRollDeg = 0f)
     {
         Quaternion savedHandRot = hand.rotation;
 
@@ -660,8 +754,33 @@ public class SkeletonRetargeter : MonoBehaviour
             upperArm.rotation = qAim * upperArm.rotation;
         }
 
-        // Preserve GoI's palm/wrist grip orientation on the wheel/gun
-        hand.rotation = savedHandRot;
+        // Step 3: Optional elbow swivel around the shoulder-to-hand axis so elbows sit naturally at the character's sides
+        if (elbowHintWorldDir.HasValue)
+        {
+            Vector3 axis = toTarget.normalized;
+            Vector3 curPole = Vector3.ProjectOnPlane(foreArm.position - a, axis);
+            Vector3 desPole = Vector3.ProjectOnPlane(elbowHintWorldDir.Value, axis);
+            if (curPole.sqrMagnitude > 1e-5f && desPole.sqrMagnitude > 1e-5f)
+            {
+                Quaternion qSwivel = Quaternion.FromToRotation(curPole.normalized, desPole.normalized);
+                upperArm.rotation = qSwivel * upperArm.rotation;
+            }
+        }
+
+        if (preserveWorldHandRot)
+        {
+            // Preserve GoI's palm/wrist grip orientation on the top of the wheel/gun
+            hand.rotation = savedHandRot;
+        }
+        else if (Mathf.Abs(handForearmRollDeg) > 0.1f)
+        {
+            // Subtle supination roll around the forearm axis so palms cradle the underside of the wheel rim
+            Vector3 forearmAxis = hand.position - foreArm.position;
+            if (forearmAxis.sqrMagnitude > 1e-6f)
+            {
+                hand.rotation = Quaternion.AngleAxis(handForearmRollDeg, forearmAxis.normalized) * hand.rotation;
+            }
+        }
     }
 
     private void RebuildStepStool(float height)
@@ -926,6 +1045,12 @@ public class SkeletonRetargeter : MonoBehaviour
         // After retargeting poses, align step-stool (vertical + forward reach) and solve 2-bone Arm IK
         // so both hands physically grip the Helm wheel / Turret handles!
         UpdateMountStepStoolAndHandIK(animLogic);
+
+        // Step secondary spring-bone physics (hair, skirts, dresses, ribbons, tails, ears) right after humanoid pose + IK!
+        if (_springSimulator != null)
+        {
+            _springSimulator.StepSimulation(Time.deltaTime);
+        }
 
         // Shift ONLY the instantiated equipmentPrefab child (never PlayerEquipment itself!) so GoI's layered/additive
         // tool swing animations on Spanner/Pipe Wrench/DynaBuff/Fire Ext never accumulate drift or float away!
