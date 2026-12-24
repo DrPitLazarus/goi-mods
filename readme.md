@@ -3,6 +3,7 @@
 Mods I made for the game Guns of Icarus Online/Alliance.
 
 - [BuffKit](https://github.com/DrPitLazarus/buffkit#readme) - Main GoI mod.
+- [CustomKit](CustomKit/README.md) - Custom player models with multiplayer sync.
 - [DataKit](DataKit/README.md) - Data gathering.
 - [InspectLobbyTool](InspectLobbyTool/readme.md) (Use BuffKit instead)
 - [SkipConfirmExitGame](SkipConfirmExitGame/readme.md)

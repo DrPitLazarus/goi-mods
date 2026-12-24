@@ -1,0 +1,851 @@
+using HarmonyLib;
+using System;
+using System.Collections.Generic;
+using System.Text;
+using UnityEngine;
+
+namespace CustomKit.Models;
+
+/// <summary>
+/// Attached to each PlayerGraphics instance (in-match players and customization turntable)
+/// to render a custom model in place of GoI's vanilla PlayerRig meshes.
+/// </summary>
+public class CustomModelController : MonoBehaviour
+{
+    private static readonly List<CustomModelController> ActiveControllers = new List<CustomModelController>();
+
+    public PlayerGraphics PlayerGraphics { get; private set; }
+    public int BoundUserId { get; private set; } = -1;
+    public bool IsPreviewAvatar { get; set; } = false;
+    public string ActiveModelId => _activeDescriptor?.ModelId;
+    public bool HasActiveCustomModel => _activeDescriptor != null && _customInstance != null;
+
+    private CustomModelDescriptor _activeDescriptor;
+    private GameObject _customInstance;
+    private Renderer[] _customRenderers = new Renderer[0];
+    private Animator _customAnimator;
+    private bool _hasSpeedParam;
+    private bool _lastVanillaRendered = true;
+    private PlayerRig _boundRig;
+
+    public static IList<CustomModelController> All => ActiveControllers;
+
+    public static CustomModelController GetOrAdd(PlayerGraphics graphics)
+    {
+        if (graphics == null) return null;
+        var ctrl = graphics.GetComponent<CustomModelController>();
+        if (ctrl == null)
+        {
+            ctrl = graphics.gameObject.AddComponent<CustomModelController>();
+        }
+        ctrl.PlayerGraphics = graphics;
+        return ctrl;
+    }
+
+    public static void RefreshAllForUser(int userId, CustomModelDescriptor descriptor)
+    {
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl == null)
+            {
+                ActiveControllers.RemoveAt(i);
+                continue;
+            }
+
+            if (ctrl.BoundUserId == userId)
+            {
+                ctrl.ApplyModel(descriptor);
+            }
+        }
+    }
+
+    public static void RefreshAllVisibility()
+    {
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl == null)
+            {
+                ActiveControllers.RemoveAt(i);
+                continue;
+            }
+
+            if (!CustomKit.EnableCustomModels.Value)
+            {
+                ctrl.ClearCustomModel(clearPending: false);
+            }
+            else if (ctrl._activeDescriptor != null)
+            {
+                if (ctrl._customInstance == null)
+                {
+                    ctrl.RebuildInstance();
+                }
+                else
+                {
+                    ctrl.SyncVisibilityAndLayer();
+                }
+            }
+        }
+    }
+
+    private void Awake()
+    {
+        PlayerGraphics = GetComponent<PlayerGraphics>();
+        if (!ActiveControllers.Contains(this))
+        {
+            ActiveControllers.Add(this);
+        }
+    }
+
+    private void OnDestroy()
+    {
+        ActiveControllers.Remove(this);
+        DestroyCustomInstance();
+    }
+
+    private void LateUpdate()
+    {
+        if (_customAnimator == null || !_hasSpeedParam || PlayerGraphics == null || PlayerGraphics.Player == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var speed = PlayerGraphics.Player.PositionVelocity.magnitude;
+            _customAnimator.SetFloat("Speed", speed);
+        }
+        catch
+        {
+            _hasSpeedParam = false;
+        }
+    }
+
+    public void BindUser(int userId, bool isPreview = false)
+    {
+        BoundUserId = userId;
+        IsPreviewAvatar = isPreview;
+    }
+
+    public void ApplyModel(CustomModelDescriptor descriptor)
+    {
+        if (descriptor == null)
+        {
+            ClearCustomModel(clearPending: true);
+            return;
+        }
+
+        if (!CustomKit.EnableCustomModels.Value)
+        {
+            _activeDescriptor = descriptor;
+            ClearCustomModel(clearPending: false);
+            return;
+        }
+
+        // Respect opt-out setting for other players
+        if (!IsPreviewAvatar &&
+            CustomKit.ShowOtherPlayersCustomModels != null &&
+            !CustomKit.ShowOtherPlayersCustomModels.Value &&
+            NetworkedPlayer.Local != null &&
+            BoundUserId != NetworkedPlayer.Local.UserId)
+        {
+            ClearCustomModel(clearPending: true);
+            return;
+        }
+
+        var rig = PlayerGraphics != null ? PlayerGraphics.playerRig : null;
+        if (_activeDescriptor != null &&
+            string.Equals(_activeDescriptor.ModelId, descriptor.ModelId, StringComparison.OrdinalIgnoreCase) &&
+            _customInstance != null &&
+            _boundRig == rig &&
+            rig != null)
+        {
+            SyncVisibilityAndLayer();
+            return;
+        }
+
+        _activeDescriptor = descriptor;
+        RebuildInstance();
+    }
+
+    public void ClearCustomModel(bool clearPending = true)
+    {
+        if (clearPending)
+        {
+            _activeDescriptor = null;
+        }
+
+        DestroyCustomInstance();
+        RestoreVanillaRenderers();
+    }
+
+    internal void OnRigLoaded()
+    {
+        if (_activeDescriptor != null && CustomKit.EnableCustomModels.Value)
+        {
+            RebuildInstance();
+        }
+    }
+
+    internal void OnVanillaAssetLoaded()
+    {
+        if (HasActiveCustomModel)
+        {
+            // If SkeletonRetargeter initialized before GoI's body mesh bindposes finished loading,
+            // rebuild once bindposes are available so T-pose / arm angles calibrate accurately!
+            var retargeter = _customInstance != null ? _customInstance.GetComponent<SkeletonRetargeter>() : null;
+            if (retargeter != null &&
+                !retargeter.UsedBindPoses &&
+                PlayerGraphics != null &&
+                PlayerGraphics.playerRig != null &&
+                PlayerGraphics.playerRig.body != null &&
+                PlayerGraphics.playerRig.body.sharedMesh != null &&
+                PlayerGraphics.playerRig.body.sharedMesh.bindposes != null &&
+                PlayerGraphics.playerRig.body.sharedMesh.bindposes.Length > 0)
+            {
+                RebuildInstance();
+                return;
+            }
+
+            SuppressVanillaRenderers();
+            SyncVisibilityAndLayer();
+        }
+    }
+
+    internal void OnFirstOrThirdPersonChanged()
+    {
+        if (HasActiveCustomModel)
+        {
+            SuppressVanillaRenderers();
+            SyncVisibilityAndLayer();
+        }
+    }
+
+    internal void OnVanillaIsRenderedSet(bool rendered)
+    {
+        _lastVanillaRendered = rendered;
+        if (HasActiveCustomModel)
+        {
+            SuppressVanillaRenderers();
+            SyncVisibilityAndLayer();
+        }
+    }
+
+    private void RebuildInstance()
+    {
+        DestroyCustomInstance();
+
+        if (_activeDescriptor == null || PlayerGraphics == null || PlayerGraphics.playerRig == null)
+        {
+            return;
+        }
+
+        if (CustomKitManager.ModelLibrary == null)
+        {
+            return;
+        }
+
+        var template = CustomKitManager.ModelLibrary.GetOrLoadTemplate(_activeDescriptor);
+        if (template == null || template.TemplatePrefab == null)
+        {
+            return;
+        }
+
+        var playerRig = PlayerGraphics.playerRig;
+        _boundRig = playerRig;
+
+        var config = _activeDescriptor.TransformConfig ?? ModelTransformConfig.Default();
+        Transform attachParent = ResolveAttachParent(playerRig, config.AttachBone);
+
+        _customInstance = Instantiate(template.TemplatePrefab);
+        _customInstance.name = $"CustomKitModel_{_activeDescriptor.DisplayName}";
+        _customInstance.transform.SetParent(attachParent, false);
+        _customInstance.transform.localPosition = config.PositionOffset;
+        _customInstance.transform.localEulerAngles = config.RotationOffset;
+        _customInstance.transform.localScale = config.Scale == Vector3.zero ? Vector3.one : config.Scale;
+
+        // Strip any colliders or audio listeners from custom models so they cannot affect gameplay physics or audio
+        StripUnsafeComponents(_customInstance);
+
+        bool reboundSkeleton = false;
+        if (config.RebindSkeleton)
+        {
+            // For GLB models (or any humanoid rig with different bind-pose orientations),
+            // use delta-rotation SkeletonRetargeter so proportions, bindposes, and extra hair/cloth bones stay intact!
+            if (_activeDescriptor.Format == CustomModelFormat.Glb)
+            {
+                var retargeter = _customInstance.AddComponent<SkeletonRetargeter>();
+                reboundSkeleton = retargeter.Initialize(playerRig, _customInstance, config);
+                if (!reboundSkeleton)
+                {
+                    Destroy(retargeter);
+                }
+            }
+            else
+            {
+                // For Unity AssetBundles: try direct bone rebinding if exact GoI bones match,
+                // otherwise fall back to SkeletonRetargeter for Mixamo/Humanoid/custom rigs!
+                reboundSkeleton = TryRebindSkeletonToPlayerRig(_customInstance, playerRig);
+                if (!reboundSkeleton && _customInstance.GetComponentInChildren<SkinnedMeshRenderer>(true) != null)
+                {
+                    var retargeter = _customInstance.AddComponent<SkeletonRetargeter>();
+                    reboundSkeleton = retargeter.Initialize(playerRig, _customInstance, config);
+                    if (!reboundSkeleton)
+                    {
+                        Destroy(retargeter);
+                    }
+                }
+            }
+        }
+
+        if (reboundSkeleton)
+        {
+            // GoI's AnimationLogic drives the PlayerRig skeleton; disable custom Animators so they don't conflict
+            foreach (var anim in _customInstance.GetComponentsInChildren<Animator>(true))
+            {
+                anim.enabled = false;
+            }
+            foreach (var legacyAnim in _customInstance.GetComponentsInChildren<Animation>(true))
+            {
+                legacyAnim.enabled = false;
+            }
+        }
+        else
+        {
+            _customAnimator = _customInstance.GetComponentInChildren<Animator>(true);
+            _hasSpeedParam = HasFloatParameter(_customAnimator, "Speed");
+        }
+
+        FixupShaders(_customInstance, playerRig);
+        _customRenderers = _customInstance.GetComponentsInChildren<Renderer>(true);
+        _customInstance.SetActive(true);
+
+        SuppressVanillaRenderers();
+        SyncVisibilityAndLayer();
+    }
+
+    private void DestroyCustomInstance()
+    {
+        if (_customInstance != null)
+        {
+            Destroy(_customInstance);
+            _customInstance = null;
+        }
+        _customRenderers = new Renderer[0];
+        _customAnimator = null;
+        _hasSpeedParam = false;
+        _boundRig = null;
+    }
+
+    private void SuppressVanillaRenderers()
+    {
+        if (PlayerGraphics == null) return;
+
+        var rig = PlayerGraphics.playerRig;
+        if (rig != null)
+        {
+            if (rig.body != null) rig.body.enabled = false;
+            if (rig.hairRenderer != null) rig.hairRenderer.enabled = false;
+            if (rig.hatRenderer != null) rig.hatRenderer.enabled = false;
+            if (rig.gogglesRenderer != null) rig.gogglesRenderer.enabled = false;
+            rig.StopHatEffects();
+            rig.StopGogglesEffects();
+
+            // Prevent Unity from culling GoI's Animation/Animator when vanilla renderers are disabled
+            // (e.g. during bust close-up portrait view or when playing victory poses)
+            foreach (var anim in rig.GetComponentsInChildren<Animation>(true))
+            {
+                if (anim != null) anim.cullingType = AnimationCullingType.AlwaysAnimate;
+            }
+            foreach (var animator in rig.GetComponentsInChildren<Animator>(true))
+            {
+                if (animator != null) animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            }
+        }
+
+        if (PlayerGraphics.medalInstance != null)
+        {
+            PlayerGraphics.medalInstance.SetActive(false);
+        }
+    }
+
+    private void RestoreVanillaRenderers()
+    {
+        if (PlayerGraphics == null) return;
+
+        var rig = PlayerGraphics.playerRig;
+        if (rig != null)
+        {
+            if (rig.body != null) rig.body.enabled = _lastVanillaRendered;
+            if (rig.hairRenderer != null) rig.hairRenderer.enabled = _lastVanillaRendered;
+            if (rig.hatRenderer != null) rig.hatRenderer.enabled = _lastVanillaRendered;
+            if (rig.gogglesRenderer != null) rig.gogglesRenderer.enabled = _lastVanillaRendered;
+
+            if (_lastVanillaRendered && rig.isThirdPerson)
+            {
+                rig.StartHatEffects();
+                rig.StartGogglesEffects();
+            }
+        }
+
+        if (PlayerGraphics.medalInstance != null && !PlayerGraphics.firstPerson)
+        {
+            PlayerGraphics.medalInstance.SetActive(_lastVanillaRendered);
+        }
+    }
+
+    private void SyncVisibilityAndLayer()
+    {
+        if (_customInstance == null || PlayerGraphics == null) return;
+
+        bool hideForFirstPerson = !IsPreviewAvatar &&
+                                  PlayerGraphics.firstPerson &&
+                                  (CustomKit.HideLocalModelInFirstPerson == null || CustomKit.HideLocalModelInFirstPerson.Value);
+
+        bool shouldShow = IsPreviewAvatar || (_lastVanillaRendered && !hideForFirstPerson);
+
+        int targetLayer = LayerMask.NameToLayer("Default");
+        if (IsPreviewAvatar && PlayerGraphics.gameObject.layer != 0)
+        {
+            // Match render-texture camera layers used by screens like UIProfilePanel
+            targetLayer = PlayerGraphics.gameObject.layer;
+        }
+        else if (PlayerGraphics.playerRig != null && PlayerGraphics.playerRig.body != null && !hideForFirstPerson)
+        {
+            targetLayer = PlayerGraphics.playerRig.body.gameObject.layer;
+        }
+        if (targetLayer < 0) targetLayer = 0;
+
+        SetLayerRecursive(_customInstance.transform, targetLayer);
+        for (int i = 0; i < _customRenderers.Length; i++)
+        {
+            var r = _customRenderers[i];
+            if (r == null) continue;
+            r.enabled = shouldShow;
+            r.gameObject.layer = targetLayer;
+        }
+    }
+
+    private static void SetLayerRecursive(Transform t, int layer)
+    {
+        if (t == null) return;
+        t.gameObject.layer = layer;
+        for (int i = 0; i < t.childCount; i++)
+        {
+            SetLayerRecursive(t.GetChild(i), layer);
+        }
+    }
+
+    private static Transform ResolveAttachParent(PlayerRig rig, string attachBone)
+    {
+        if (rig == null) return null;
+        if (CustomKit.IsNullOrWhiteSpace(attachBone)) return rig.transform;
+
+        var direct = rig.transform.Find(attachBone);
+        if (direct != null) return direct;
+
+        var found = FindChildRecursiveIgnoreCase(rig.transform, attachBone);
+        return found != null ? found : rig.transform;
+    }
+
+    private static Transform FindChildRecursiveIgnoreCase(Transform root, string targetName)
+    {
+        if (root == null) return null;
+        for (int i = 0; i < root.childCount; i++)
+        {
+            var child = root.GetChild(i);
+            if (string.Equals(child.name, targetName, StringComparison.OrdinalIgnoreCase))
+            {
+                return child;
+            }
+            var deeper = FindChildRecursiveIgnoreCase(child, targetName);
+            if (deeper != null) return deeper;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// If a custom AssetBundle contains SkinnedMeshRenderers rigged to GoI's skeleton bone names,
+    /// rebinds their bones to the live animated PlayerRig skeleton so all GoI animations play natively.
+    /// </summary>
+    private static bool TryRebindSkeletonToPlayerRig(GameObject customInstance, PlayerRig playerRig)
+    {
+        var skinnedMeshes = customInstance.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        if (skinnedMeshes == null || skinnedMeshes.Length == 0)
+        {
+            return false;
+        }
+
+        // Build map of GoI PlayerRig bones
+        var rigBones = new Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
+        CollectBoneTransforms(playerRig.transform, rigBones);
+        if (playerRig.body != null && playerRig.body.bones != null)
+        {
+            for (int i = 0; i < playerRig.body.bones.Length; i++)
+            {
+                var b = playerRig.body.bones[i];
+                if (b != null && !rigBones.ContainsKey(b.name))
+                {
+                    rigBones[b.name] = b;
+                }
+            }
+        }
+
+        bool anyRebound = false;
+        for (int s = 0; s < skinnedMeshes.Length; s++)
+        {
+            var smr = skinnedMeshes[s];
+            if (smr == null || smr.bones == null || smr.bones.Length == 0) continue;
+
+            int matchCount = 0;
+            var newBones = new Transform[smr.bones.Length];
+            for (int i = 0; i < smr.bones.Length; i++)
+            {
+                var srcBone = smr.bones[i];
+                if (srcBone == null) continue;
+
+                Transform targetBone;
+                if (TryMatchBone(rigBones, srcBone.name, out targetBone))
+                {
+                    newBones[i] = targetBone;
+                    matchCount++;
+                }
+                else
+                {
+                    newBones[i] = srcBone;
+                }
+            }
+
+            if (matchCount >= 3)
+            {
+                smr.bones = newBones;
+                if (smr.rootBone != null)
+                {
+                    Transform matchedRoot;
+                    if (TryMatchBone(rigBones, smr.rootBone.name, out matchedRoot))
+                    {
+                        smr.rootBone = matchedRoot;
+                    }
+                }
+                else if (playerRig.body != null && playerRig.body.rootBone != null)
+                {
+                    smr.rootBone = playerRig.body.rootBone;
+                }
+
+                smr.updateWhenOffscreen = true;
+                anyRebound = true;
+                CustomKit.Log($"Rebound SkinnedMeshRenderer '{smr.name}' ({matchCount}/{smr.bones.Length} bones matched GoI skeleton).");
+            }
+        }
+
+        return anyRebound;
+    }
+
+    private static bool TryMatchBone(Dictionary<string, Transform> rigBones, string boneName, out Transform match)
+    {
+        if (rigBones.TryGetValue(boneName, out match)) return true;
+
+        // Strip common exporter prefixes (e.g. "mixamorig:", "Armature|", "Bip01_")
+        int colon = boneName.LastIndexOf(':');
+        if (colon >= 0 && colon + 1 < boneName.Length)
+        {
+            if (rigBones.TryGetValue(boneName.Substring(colon + 1), out match)) return true;
+        }
+
+        int pipe = boneName.LastIndexOf('|');
+        if (pipe >= 0 && pipe + 1 < boneName.Length)
+        {
+            if (rigBones.TryGetValue(boneName.Substring(pipe + 1), out match)) return true;
+        }
+
+        match = null;
+        return false;
+    }
+
+    private static void CollectBoneTransforms(Transform current, Dictionary<string, Transform> map)
+    {
+        if (current == null) return;
+        if (!map.ContainsKey(current.name))
+        {
+            map[current.name] = current;
+        }
+        for (int i = 0; i < current.childCount; i++)
+        {
+            CollectBoneTransforms(current.GetChild(i), map);
+        }
+    }
+
+    private static void StripUnsafeComponents(GameObject root)
+    {
+        foreach (var col in root.GetComponentsInChildren<Collider>(true)) Destroy(col);
+        foreach (var rb in root.GetComponentsInChildren<Rigidbody>(true)) Destroy(rb);
+        foreach (var cam in root.GetComponentsInChildren<Camera>(true)) Destroy(cam);
+        foreach (var al in root.GetComponentsInChildren<AudioListener>(true)) Destroy(al);
+        foreach (var light in root.GetComponentsInChildren<Light>(true)) Destroy(light);
+    }
+
+    private static void FixupShaders(GameObject root, PlayerRig rig)
+    {
+        var fallbackShader = Shader.Find("Standard");
+        if (fallbackShader == null && rig != null) fallbackShader = rig.thirdPersonShader;
+        if (fallbackShader == null) fallbackShader = Shader.Find("Diffuse");
+        if (fallbackShader == null) return;
+
+        foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+        {
+            var mats = renderer.materials;
+            bool changed = false;
+            for (int i = 0; i < mats.Length; i++)
+            {
+                var mat = mats[i];
+                if (mat == null)
+                {
+                    mats[i] = new Material(fallbackShader);
+                    changed = true;
+                }
+                else if (mat.shader == null ||
+                         !mat.shader.isSupported ||
+                         string.Equals(mat.shader.name, "Hidden/InternalErrorShader", StringComparison.OrdinalIgnoreCase))
+                {
+                    mat.shader = fallbackShader;
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                renderer.materials = mats;
+            }
+        }
+    }
+
+    private static bool HasFloatParameter(Animator animator, string name)
+    {
+        if (animator == null || animator.runtimeAnimatorController == null) return false;
+        try
+        {
+            foreach (var p in animator.parameters)
+            {
+                if (p.name == name && p.type == AnimatorControllerParameterType.Float)
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore uninitialized animator
+        }
+        return false;
+    }
+
+    public string DumpActiveCustomModelBones()
+    {
+        if (_customInstance == null) return "No active custom model instance on this character.";
+        var sb = new StringBuilder();
+        sb.AppendLine($"Custom model instance '{_customInstance.name}':");
+
+        var retargeter = _customInstance.GetComponent<SkeletonRetargeter>();
+        if (retargeter != null)
+        {
+            sb.Append(retargeter.DumpMappingSummary());
+        }
+
+        var smrs = _customInstance.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        sb.AppendLine($"SkinnedMeshRenderers ({smrs.Length}):");
+        var seen = new HashSet<string>();
+        foreach (var smr in smrs)
+        {
+            sb.AppendLine($"  SMR '{smr.name}' ({smr.bones?.Length ?? 0} bones):");
+            if (smr.bones != null)
+            {
+                for (int i = 0; i < smr.bones.Length; i++)
+                {
+                    var b = smr.bones[i];
+                    if (b != null && seen.Add(b.name))
+                    {
+                        sb.AppendLine($"    - {b.name}");
+                    }
+                }
+            }
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Diagnostic helper for model authors: dumps the GoI PlayerRig bone hierarchy to the log.
+    /// </summary>
+    public static string DumpRigBones(PlayerRig rig)
+    {
+        if (rig == null) return "No active PlayerRig found.";
+        var sb = new StringBuilder();
+        sb.AppendLine($"PlayerRig bone hierarchy ({rig.name}):");
+        AppendTransformTree(rig.transform, 0, sb);
+
+        if (rig.body != null && rig.body.bones != null)
+        {
+            sb.AppendLine($"SkinnedMeshRenderer.body bones ({rig.body.bones.Length}):");
+            for (int i = 0; i < rig.body.bones.Length; i++)
+            {
+                var b = rig.body.bones[i];
+                sb.AppendLine($"  [{i}] {(b != null ? b.name : "<null>")}");
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static void AppendTransformTree(Transform t, int depth, StringBuilder sb)
+    {
+        sb.Append(new string(' ', depth * 2));
+        sb.AppendLine(t.name);
+        for (int i = 0; i < t.childCount; i++)
+        {
+            AppendTransformTree(t.GetChild(i), depth + 1, sb);
+        }
+    }
+}
+
+[HarmonyPatch]
+internal static class CustomModelRendererPatches
+{
+    [HarmonyPatch(typeof(NetworkedPlayer), nameof(NetworkedPlayer.RegisterNetworkedPlayer))]
+    [HarmonyPostfix]
+    private static void OnPlayerRegistered(NetworkedPlayer __instance)
+    {
+        if (__instance == null || __instance.UserId <= 0) return;
+
+        if (CustomKitManager.SyncService != null)
+        {
+            CustomKitManager.SyncService.OnPlayerDiscovered(__instance.UserId, __instance.IsLocalPlayer);
+        }
+    }
+
+    [HarmonyPatch(typeof(NetworkedPlayer), nameof(NetworkedPlayer.CreateGraphics))]
+    [HarmonyPostfix]
+    private static void OnPlayerCreateGraphics(NetworkedPlayer __instance)
+    {
+        if (__instance == null || __instance.Graphics == null) return;
+
+        var ctrl = CustomModelController.GetOrAdd(__instance.Graphics);
+        ctrl.BindUser(__instance.UserId, isPreview: false);
+
+        if (CustomKitManager.SyncService != null)
+        {
+            CustomKitManager.SyncService.ApplyCachedOrFetchForUser(__instance.UserId, ctrl);
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.LoadRig))]
+    [HarmonyPostfix]
+    private static void OnPlayerGraphicsLoadRig(PlayerGraphics __instance)
+    {
+        if (__instance == null) return;
+
+        var ctrl = CustomModelController.GetOrAdd(__instance);
+        if (ctrl.BoundUserId <= 0 && __instance.Player != null && __instance.Player.UserId > 0)
+        {
+            ctrl.BindUser(__instance.Player.UserId, isPreview: false);
+            if (CustomKitManager.SyncService != null)
+            {
+                CustomKitManager.SyncService.ApplyCachedOrFetchForUser(__instance.Player.UserId, ctrl);
+            }
+        }
+        else
+        {
+            ctrl.OnRigLoaded();
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.OnBodyLoaded))]
+    [HarmonyPostfix]
+    private static void OnBodyLoaded(PlayerGraphics __instance) => NotifyVanillaAssetLoaded(__instance);
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.OnHairLoaded))]
+    [HarmonyPostfix]
+    private static void OnHairLoaded(PlayerGraphics __instance) => NotifyVanillaAssetLoaded(__instance);
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.OnHatLoaded))]
+    [HarmonyPostfix]
+    private static void OnHatLoaded(PlayerGraphics __instance) => NotifyVanillaAssetLoaded(__instance);
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.OnGogglesLoaded))]
+    [HarmonyPostfix]
+    private static void OnGogglesLoaded(PlayerGraphics __instance) => NotifyVanillaAssetLoaded(__instance);
+
+    private static void NotifyVanillaAssetLoaded(PlayerGraphics graphics)
+    {
+        if (graphics == null) return;
+        var ctrl = graphics.GetComponent<CustomModelController>();
+        if (ctrl != null)
+        {
+            ctrl.OnVanillaAssetLoaded();
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.SetFirstPerson))]
+    [HarmonyPostfix]
+    private static void OnSetFirstPerson(PlayerGraphics __instance)
+    {
+        var ctrl = __instance?.GetComponent<CustomModelController>();
+        if (ctrl != null) ctrl.OnFirstOrThirdPersonChanged();
+    }
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.SetThirdPerson))]
+    [HarmonyPostfix]
+    private static void OnSetThirdPerson(PlayerGraphics __instance)
+    {
+        var ctrl = __instance?.GetComponent<CustomModelController>();
+        if (ctrl != null) ctrl.OnFirstOrThirdPersonChanged();
+    }
+
+    [HarmonyPatch(typeof(PlayerGraphics), nameof(PlayerGraphics.DestroyAvatar))]
+    [HarmonyPrefix]
+    private static void OnDestroyAvatar(PlayerGraphics __instance)
+    {
+        var ctrl = __instance?.GetComponent<CustomModelController>();
+        if (ctrl != null) ctrl.ClearCustomModel(clearPending: false);
+    }
+
+    [HarmonyPatch(typeof(PlayerRig), nameof(PlayerRig.IsRendered), MethodType.Setter)]
+    [HarmonyPostfix]
+    private static void OnRigIsRenderedSet(PlayerRig __instance, bool value)
+    {
+        if (__instance == null) return;
+        var ctrl = __instance.GetComponentInParent<CustomModelController>();
+        if (ctrl != null)
+        {
+            ctrl.OnVanillaIsRenderedSet(value);
+        }
+    }
+
+    [HarmonyPatch(typeof(UIProfilePanel), nameof(UIProfilePanel.ShowAvatar))]
+    [HarmonyPostfix]
+    private static void OnProfileShowAvatar(UIProfilePanel __instance)
+    {
+        if (__instance == null || __instance.graphics == null || CustomKitManager.SyncService == null) return;
+
+        int userId = (__instance.currentUser != null && __instance.currentUser.Id > 0)
+            ? __instance.currentUser.Id
+            : CustomKitManager.SyncService.GetLocalUserId();
+
+        if (userId <= 0) return;
+
+        var ctrl = CustomModelController.GetOrAdd(__instance.graphics);
+        ctrl.BindUser(userId, isPreview: true);
+        CustomKitManager.SyncService.ApplyCachedOrFetchForUser(userId, ctrl);
+    }
+
+    [HarmonyPatch(typeof(UIStatsScreen), nameof(UIStatsScreen.Activate))]
+    [HarmonyPostfix]
+    private static void OnStatsScreenActivate(UIStatsScreen __instance)
+    {
+        if (__instance == null || __instance.graphics == null || CustomKitManager.SyncService == null) return;
+
+        int userId = CustomKitManager.SyncService.GetLocalUserId();
+        if (userId <= 0) return;
+
+        var ctrl = CustomModelController.GetOrAdd(__instance.graphics);
+        ctrl.BindUser(userId, isPreview: true);
+        CustomKitManager.SyncService.ApplyCachedOrFetchForUser(userId, ctrl);
+    }
+}
