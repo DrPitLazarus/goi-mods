@@ -171,16 +171,13 @@ public class ModelLibrary : MonoBehaviour
 
             foreach (var file in files)
             {
-                var ext = Path.GetExtension(file);
-                if (string.IsNullOrEmpty(ext)) continue;
-
-                CustomModelFormat format = DetectFormatFromExtension(ext);
+                CustomModelFormat format = DetectFormatFromPath(file);
                 if (format == CustomModelFormat.Unknown) continue;
 
                 var meta = ModelPackageUtil.TryLoadSidecarMetadata(file);
                 var displayName = !CustomKit.IsNullOrWhiteSpace(meta.DisplayName)
                     ? meta.DisplayName
-                    : Path.GetFileNameWithoutExtension(file);
+                    : ModelPackageUtil.GetModelBaseName(file);
 
                 var sha = ModelPackageUtil.ComputeFileSha256Hex(file);
                 var fileInfo = new FileInfo(file);
@@ -213,11 +210,13 @@ public class ModelLibrary : MonoBehaviour
                     ? meta.DisplayName
                     : folderName;
 
-                var glbFiles = Directory.GetFiles(dir, "*.glb", SearchOption.AllDirectories);
-                if (glbFiles.Length > 0)
+                var glbCandidates = new List<string>();
+                glbCandidates.AddRange(Directory.GetFiles(dir, "*.glb", SearchOption.AllDirectories));
+                glbCandidates.AddRange(Directory.GetFiles(dir, "*.glb.gz", SearchOption.AllDirectories));
+                if (glbCandidates.Count > 0)
                 {
-                    Array.Sort(glbFiles, StringComparer.OrdinalIgnoreCase);
-                    var glbPath = glbFiles[0];
+                    glbCandidates.Sort(StringComparer.OrdinalIgnoreCase);
+                    var glbPath = glbCandidates[0];
                     var sha = ModelPackageUtil.ComputeFileSha256Hex(glbPath);
                     var fileInfo = new FileInfo(glbPath);
 
@@ -270,7 +269,7 @@ public class ModelLibrary : MonoBehaviour
         OnLibraryChanged?.Invoke();
     }
 
-    public string GetCacheFilePath(string sha256, CustomModelFormat format)
+    public string GetCacheFilePath(string sha256, CustomModelFormat format, bool isGzipped = false)
     {
         var safeId = ModelPackageUtil.SanitizeFileName(sha256);
         string ext;
@@ -279,7 +278,7 @@ public class ModelLibrary : MonoBehaviour
             case CustomModelFormat.AssetBundle: ext = ".assetbundle"; break;
             case CustomModelFormat.Obj: ext = ".obj"; break;
             case CustomModelFormat.ObjPackage: ext = ".ckobj"; break;
-            case CustomModelFormat.Glb: ext = ".glb"; break;
+            case CustomModelFormat.Glb: ext = isGzipped ? ".glb.gz" : ".glb"; break;
             default: ext = ".bin"; break;
         }
         return Path.Combine(CustomKit.CacheDirectory, safeId + ext);
@@ -292,13 +291,20 @@ public class ModelLibrary : MonoBehaviour
             return null;
         }
 
-        if (format != CustomModelFormat.Unknown)
+        if (format == CustomModelFormat.Glb)
+        {
+            var gzExact = GetCacheFilePath(sha256, format, isGzipped: true);
+            if (File.Exists(gzExact)) return gzExact;
+            var rawExact = GetCacheFilePath(sha256, format, isGzipped: false);
+            if (File.Exists(rawExact)) return rawExact;
+        }
+        else if (format != CustomModelFormat.Unknown)
         {
             var exact = GetCacheFilePath(sha256, format);
             if (File.Exists(exact)) return exact;
         }
 
-        string[] exts = { ".assetbundle", ".glb", ".ckobj", ".obj" };
+        string[] exts = { ".glb.gz", ".glb", ".assetbundle", ".ckobj", ".obj" };
         var safeId = ModelPackageUtil.SanitizeFileName(sha256);
         for (int i = 0; i < exts.Length; i++)
         {
@@ -377,11 +383,13 @@ public class ModelLibrary : MonoBehaviour
     private IEnumerator LoadGlbTemplateAsyncCoroutine(CustomModelDescriptor descriptor)
     {
         GameObject builtPrefab = null;
+        string shadingMode = CustomKit.ResolveEffectiveShading(descriptor.ModelId, descriptor.DisplayName, descriptor.TransformConfig);
         yield return StartCoroutine(GlbLoader.LoadGlbToTemplateAsync(
             descriptor.LocalPath,
             descriptor.TransformConfig,
             $"Template_{descriptor.DisplayName}",
-            go => builtPrefab = go));
+            go => builtPrefab = go,
+            shadingModeOverride: shadingMode));
 
         LoadedModelTemplate loaded = null;
         if (builtPrefab != null)
@@ -577,7 +585,7 @@ public class ModelLibrary : MonoBehaviour
         template.name = $"Template_{descriptor.DisplayName}";
         template.SetActive(false);
 
-        CustomKit.Log($"Loaded AssetBundle model '{descriptor.DisplayName}' (root prefab: {prefab.name}).");
+        CustomKit.LogDebug($"Loaded AssetBundle model '{descriptor.DisplayName}' (root prefab: {prefab.name}).");
         return new LoadedModelTemplate
         {
             Descriptor = descriptor,
@@ -591,7 +599,7 @@ public class ModelLibrary : MonoBehaviour
         var template = ObjLoader.LoadObjToTemplate(objFilePath, descriptor.TransformConfig, $"Template_{descriptor.DisplayName}");
         if (template == null) return null;
 
-        CustomKit.Log($"Loaded OBJ model '{descriptor.DisplayName}' from {objFilePath}.");
+        CustomKit.LogDebug($"Loaded OBJ model '{descriptor.DisplayName}' from {objFilePath}.");
         return new LoadedModelTemplate
         {
             Descriptor = descriptor,
@@ -644,7 +652,12 @@ public class ModelLibrary : MonoBehaviour
 
     private LoadedModelTemplate LoadGlbTemplate(CustomModelDescriptor descriptor)
     {
-        var template = GlbLoader.LoadGlbToTemplate(descriptor.LocalPath, descriptor.TransformConfig, $"Template_{descriptor.DisplayName}");
+        string shadingMode = CustomKit.ResolveEffectiveShading(descriptor.ModelId, descriptor.DisplayName, descriptor.TransformConfig);
+        var template = GlbLoader.LoadGlbToTemplate(
+            descriptor.LocalPath,
+            descriptor.TransformConfig,
+            $"Template_{descriptor.DisplayName}",
+            shadingModeOverride: shadingMode);
         if (template == null) return null;
 
         return new LoadedModelTemplate
@@ -749,6 +762,16 @@ public class ModelLibrary : MonoBehaviour
         }
         _loadedTemplates.Clear();
         _templateLru.Clear();
+    }
+
+    public static CustomModelFormat DetectFormatFromPath(string filePath)
+    {
+        if (CustomKit.IsNullOrWhiteSpace(filePath)) return CustomModelFormat.Unknown;
+        if (filePath.EndsWith(".glb.gz", StringComparison.OrdinalIgnoreCase))
+        {
+            return CustomModelFormat.Glb;
+        }
+        return DetectFormatFromExtension(Path.GetExtension(filePath));
     }
 
     public static CustomModelFormat DetectFormatFromExtension(string ext)

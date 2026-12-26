@@ -5,7 +5,7 @@ Custom player models for **Guns of Icarus Online/Alliance**, with automatic mult
 ## Features
 
 - **Three Model Formats Supported**:
-  - **glTF 2.0 Binary (`.glb`)** *(Easiest for rigged/animated models!)* — Export directly from Blender with skeleton, skin weights, and embedded PNG/JPEG textures in a single file. Automatically retargets common humanoid rigs (GoI, Mixamo, Blender/Rigify, Unreal, VRoid/VRM, Biped, Japanese RPG/MMD) onto GoI's live `PlayerRig` animations — including automatic height normalization, facing detection, and A-pose ↔ T-pose limb alignment.
+  - **glTF 2.0 Binary (`.glb` / `.glb.gz`)** *(Easiest for rigged/animated models!)* — Export directly from Blender with skeleton, skin weights, and embedded PNG/JPEG textures in a single file (GZip-compressed `.glb.gz` is supported directly and cuts disk/network size by ~70%). Automatically retargets common humanoid rigs (GoI, Mixamo, Blender/Rigify, Unreal, VRoid/VRM, Biped, Japanese RPG/MMD) onto GoI's live `PlayerRig` animations — including automatic height normalization, facing detection, and A-pose ↔ T-pose limb alignment.
   - **Unity 5.5.4 AssetBundles** (`.assetbundle`, `.unity3d`, `.bundle`) — Supports rigged `SkinnedMeshRenderer` characters, custom shaders/materials, or custom `Animator`s.
   - **Wavefront OBJ Models** (`.obj` + `.mtl` + `.png`/`.jpg` textures + optional `model.json`, either standalone or inside a subfolder / `.ckobj` zip package) — Static meshes without Unity Editor.
 - **Native Avatar Customization UI**:
@@ -88,12 +88,14 @@ Tip: Set `"autoScale": true` to automatically scale any OBJ model to human heigh
 - `/customkit sync` — Force immediate multiplayer model sync
 - `/customkit toggle` — Enable/disable custom model rendering
 - `/customkit brightness <0.2-1.5>` — Adjust custom model brightness
-- `/customkit shading <auto|diffuse|unlit>` — Switch GLB shading mode
+- `/customkit shading <diffuse|unlit|auto|default>` — Set per-model GLB shading for the currently equipped model (or `/customkit shading global <unlit|diffuse|auto>`)
 - `/customkit stool` — Toggle wooden step-stool for short characters (off = spin wheel from bottom)
 - `/customkit helm <stool|bottom|top>` — Set short-character helm mode
 - `/customkit physics [0.0-2.0]` — Toggle hair/skirt spring physics or set intensity
 - `/customkit face <mood|blink|on|off>` — Set facial expression (`neutral`, `smile`, `happy`, `sad`, `angry`, `surprised`, `smug`, `sleepy`) or toggle auto-blink
 - `/customkit ai [on|off]` — Test mode: apply your currently equipped custom model to AI players
+- `/customkit compress` — Losslessly GZip-compress local `.glb` files in `Models/` to `.glb.gz` (~70% smaller on disk)
+- `/customkit debug [on|off|tool]` — Toggle verbose debug or tool alignment logging
 - `/customkit folder` — Open the local `Models/` folder
 - `/customkit dumpbones` — Dump GoI's `PlayerRig` skeleton bone names to the log
 - `/customkit status` — Show version, equipped model, and sync status
@@ -110,11 +112,12 @@ Settings are generated in `BepInEx/config/CustomKit.cfg` on first run:
 - `EnableCustomModels` — Master rendering toggle (default `true`)
 - `ShowOtherPlayersCustomModels` — Render other CustomKit users' models (default `true`)
 - `HideLocalModelInFirstPerson` — Hide your own model in first-person view (default `true`)
-- `ModelBrightness` / `ModelShading` — GLB/OBJ lighting and shading mode (`Auto`, `Diffuse`, `Unlit`)
+- `ModelBrightness` / `ModelShading` / `PerModelShading` — GLB/OBJ brightness, default shading (`Unlit` by default), and per-model shading overrides (also supports `"shading": "diffuse"` in `<model>.json`)
 - `HelmStepStool` / `HelmBottomWheel` — Step-stool or bottom-of-wheel steering for shorter characters
 - `EnableSpringPhysics` / `PhysicsIntensity` — Spring-bone physics for hair, skirts, dresses, ribbons, tails, and ears
 - `EnableFacialExpressions` / `EnableAutoBlink` / `DefaultExpression` — Facial expressions and organic blinking (also selectable in the Custom Model tab UI)
 - `ApplyLocalModelToAi` — Test mode: apply your currently equipped custom model to AI players in matches/practice (default `false`)
+- `EnableDebugLogging` — Enable verbose debug logging for GLB/material/bone/spring/face/UI/sync diagnostics (default `false`)
 
 ## Install Instructions
 

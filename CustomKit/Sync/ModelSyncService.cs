@@ -278,7 +278,7 @@ public class ModelSyncService : MonoBehaviour
         var desc = CustomKitManager.ModelLibrary?.FindByNameOrId(savedId);
         if (desc != null)
         {
-            CustomKit.Log($"Restoring previously equipped custom model: {desc.DisplayName}");
+            CustomKit.LogDebug($"Restoring previously equipped custom model: {desc.DisplayName}");
             EquipLocalModel(desc, uploadToServer: CustomKit.AutoUploadOnEquip == null || CustomKit.AutoUploadOnEquip.Value);
         }
     }
@@ -302,6 +302,9 @@ public class ModelSyncService : MonoBehaviour
 
         try
         {
+            string syncModelId = descriptor.ModelId;
+            string syncSha = descriptor.Sha256 ?? descriptor.ModelId;
+
             // If it's a local model, ensure it is uploaded (deduplicated by SHA-256)
             if (descriptor.Source == CustomModelSource.Local &&
                 (CustomKit.AutoUploadOnEquip == null || CustomKit.AutoUploadOnEquip.Value))
@@ -317,8 +320,13 @@ public class ModelSyncService : MonoBehaviour
                 CustomModelFormat uploadFormat = descriptor.Format;
                 byte[] payload = null;
 
-                // Only package/hash upfront if we don't already have a precomputed SHA-256 (e.g. ObjPackage folder)
-                if (CustomKit.IsNullOrWhiteSpace(sha) || descriptor.Format == CustomModelFormat.ObjPackage)
+                // GLB files are always GZip-compressed before upload so server storage and downloads stay ~70% smaller.
+                // If local file is already .glb.gz, its precomputed file SHA already matches the upload SHA;
+                // otherwise compress + hash on ThreadPool before checking /exists so SHA-256 matches server & clients!
+                bool needsUpfrontPackage = CustomKit.IsNullOrWhiteSpace(sha) ||
+                                           descriptor.Format == CustomModelFormat.ObjPackage ||
+                                           (descriptor.Format == CustomModelFormat.Glb && !ModelPackageUtil.IsFileGzipped(descriptor.LocalPath));
+                if (needsUpfrontPackage)
                 {
                     Exception pkgErr = null;
                     bool pkgDone = false;
@@ -343,10 +351,8 @@ public class ModelSyncService : MonoBehaviour
                         yield break;
                     }
 
-                    descriptor.Sha256 = sha;
-                    descriptor.ModelId = sha;
-                    descriptor.FileSizeBytes = payload.Length;
-                    LocalEquippedModelId = sha;
+                    syncSha = sha;
+                    syncModelId = sha;
                 }
 
                 var maxBytes = (long)(CustomKit.MaxDownloadSizeMB != null ? CustomKit.MaxDownloadSizeMB.Value : 25) * 1024L * 1024L;
@@ -426,8 +432,11 @@ public class ModelSyncService : MonoBehaviour
                         yield return uploadReq.Send();
                         if (uploadReq.isError || uploadReq.responseCode < 200 || uploadReq.responseCode >= 300)
                         {
-                            var err = $"Upload failed (HTTP {uploadReq.responseCode}): {uploadReq.error}. Model active locally.";
-                            CustomKit.LogWarning(err);
+                            var detail = CustomKit.IsNullOrWhiteSpace(uploadReq.error)
+                                ? $"HTTP {uploadReq.responseCode}"
+                                : $"HTTP {uploadReq.responseCode}: {uploadReq.error}";
+                            var err = $"Upload failed ({detail}). Model active locally.";
+                            CustomKit.LogDebug(err);
                             SetStatus(err);
                             onComplete?.Invoke(false, err);
                             yield break;
@@ -438,7 +447,7 @@ public class ModelSyncService : MonoBehaviour
                             var resp = JsonMapper.ToObject(uploadReq.downloadHandler.text);
                             var serverModelId = ModelTransformConfig.ReadString(resp, "modelId", sha);
                             var dlUrl = ModelTransformConfig.ReadString(resp, "downloadUrl", null);
-                            if (!CustomKit.IsNullOrWhiteSpace(serverModelId)) descriptor.ModelId = serverModelId;
+                            if (!CustomKit.IsNullOrWhiteSpace(serverModelId)) syncModelId = serverModelId;
                             if (!CustomKit.IsNullOrWhiteSpace(dlUrl)) descriptor.DownloadUrl = dlUrl;
                         }
                         catch (Exception ex)
@@ -453,9 +462,9 @@ public class ModelSyncService : MonoBehaviour
             SetStatus($"Syncing equipped model '{descriptor.DisplayName}'...");
             var body = new JsonData();
             body["userId"] = userId;
-            body["modelId"] = descriptor.ModelId;
-            body["sha256"] = descriptor.Sha256 ?? descriptor.ModelId;
-            body["displayName"] = descriptor.DisplayName ?? descriptor.ModelId;
+            body["modelId"] = syncModelId;
+            body["sha256"] = syncSha;
+            body["displayName"] = descriptor.DisplayName ?? syncModelId;
             body["format"] = descriptor.GetFormatWireName();
             body["metadata"] = (descriptor.TransformConfig ?? ModelTransformConfig.Default()).ToJsonData();
 
@@ -469,8 +478,11 @@ public class ModelSyncService : MonoBehaviour
 
                 if (putReq.isError || putReq.responseCode < 200 || putReq.responseCode >= 300)
                 {
-                    var err = $"Sync failed (HTTP {putReq.responseCode}): {putReq.error}. Active locally.";
-                    CustomKit.LogWarning(err);
+                    var detail = CustomKit.IsNullOrWhiteSpace(putReq.error)
+                        ? $"HTTP {putReq.responseCode}"
+                        : $"HTTP {putReq.responseCode}: {putReq.error}";
+                    var err = $"Sync failed ({detail}). Active locally.";
+                    CustomKit.LogDebug(err);
                     SetStatus(err);
                     onComplete?.Invoke(false, err);
                     yield break;
@@ -478,7 +490,7 @@ public class ModelSyncService : MonoBehaviour
             }
 
             SetStatus($"Synced: {descriptor.DisplayName}");
-            CustomKit.Log($"Synced custom model '{descriptor.DisplayName}' (id={descriptor.ModelId}) for user {userId}.");
+            CustomKit.LogDebug($"Synced custom model '{descriptor.DisplayName}' (id={descriptor.ModelId}) for user {userId}.");
             onComplete?.Invoke(true, LastSyncStatus);
         }
         finally
@@ -496,7 +508,7 @@ public class ModelSyncService : MonoBehaviour
             if (delReq.isError && delReq.responseCode != 404)
             {
                 var err = $"Cleared locally (server sync failed: {delReq.error}).";
-                CustomKit.LogWarning(err);
+                CustomKit.LogDebug(err);
                 SetStatus(err);
                 onComplete?.Invoke(false, err);
                 yield break;
@@ -535,7 +547,7 @@ public class ModelSyncService : MonoBehaviour
 
                 if (req.isError || req.responseCode != 200)
                 {
-                    CustomKit.LogWarning($"Batch model sync failed (HTTP {req.responseCode}): {req.error}");
+                    CustomKit.LogDebug($"Batch model sync failed (HTTP {req.responseCode}): {req.error}");
                     yield break;
                 }
 
@@ -604,7 +616,7 @@ public class ModelSyncService : MonoBehaviour
                 yield return req.Send();
                 if (req.isError || req.responseCode != 200)
                 {
-                    CustomKit.Log($"Catalog fetch skipped/unavailable (HTTP {req.responseCode}): {req.error}");
+                    CustomKit.LogDebug($"Catalog fetch skipped/unavailable (HTTP {req.responseCode}): {req.error}");
                     yield break;
                 }
 
@@ -647,7 +659,7 @@ public class ModelSyncService : MonoBehaviour
                     }
 
                     CustomKitManager.ModelLibrary?.SetCatalogModels(catalog);
-                    CustomKit.Log($"Fetched {catalog.Count} catalog model(s) from CustomKit backend.");
+                    CustomKit.LogDebug($"Fetched {catalog.Count} catalog model(s) from CustomKit backend.");
                 }
                 catch (Exception ex)
                 {
@@ -710,7 +722,7 @@ public class ModelSyncService : MonoBehaviour
                 yield break;
             }
 
-            CustomKit.Log($"Downloading custom model '{assignment.DisplayName}' (id={assignment.ModelId}) from {downloadUrl}...");
+            CustomKit.LogDebug($"Downloading custom model '{assignment.DisplayName}' (id={assignment.ModelId}) from {downloadUrl}...");
             using (var req = UnityWebRequest.Get(downloadUrl))
             {
                 yield return req.Send();
@@ -744,7 +756,7 @@ public class ModelSyncService : MonoBehaviour
                 }
 
                 var library = CustomKitManager.ModelLibrary;
-                var cachePath = library.GetCacheFilePath(computedSha, assignment.Format);
+                var cachePath = library.GetCacheFilePath(computedSha, assignment.Format, isGzipped: ModelPackageUtil.IsGzipBytes(data));
                 File.WriteAllBytes(cachePath, data);
 
                 var desc = assignment.ToDescriptor(cachePath);
@@ -752,7 +764,7 @@ public class ModelSyncService : MonoBehaviour
                 desc.FileSizeBytes = data.Length;
                 library.RegisterOrUpdateDescriptor(desc);
 
-                CustomKit.Log($"Cached remote model '{desc.DisplayName}' ({FormatBytes(data.Length)}) to {cachePath}.");
+                CustomKit.LogDebug($"Cached remote model '{desc.DisplayName}' ({FormatBytes(data.Length)}) to {cachePath}.");
 
                 // Apply to all players currently assigned this model
                 foreach (var kv in _assignmentsByUser)

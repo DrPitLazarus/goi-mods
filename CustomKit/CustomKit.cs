@@ -7,6 +7,7 @@ using HarmonyLib;
 using MuseBase.Multiplayer;
 using MuseBase.Multiplayer.Unity;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using UnityEngine;
@@ -29,6 +30,7 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<bool> HideLocalModelInFirstPerson { get; private set; }
     public static ConfigEntry<float> ModelBrightness { get; private set; }
     public static ConfigEntry<string> ModelShading { get; private set; }
+    public static ConfigEntry<string> PerModelShading { get; private set; }
     public static ConfigEntry<bool> HelmStepStool { get; private set; }
     public static ConfigEntry<bool> HelmBottomWheel { get; private set; }
     public static ConfigEntry<bool> EnableSpringPhysics { get; private set; }
@@ -37,6 +39,7 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<bool> EnableAutoBlink { get; private set; }
     public static ConfigEntry<string> DefaultExpression { get; private set; }
     public static ConfigEntry<bool> ApplyLocalModelToAi { get; private set; }
+    public static ConfigEntry<bool> EnableDebugLogging { get; private set; }
     public static ConfigEntry<int> MaxDownloadSizeMB { get; private set; }
     public static ConfigEntry<float> SyncIntervalSeconds { get; private set; }
     public static ConfigEntry<string> LastEquippedModelId { get; private set; }
@@ -151,8 +154,14 @@ public class CustomKit : BaseUnityPlugin
         ModelShading = Config.Bind(
             "Rendering",
             "ModelShading",
-            "Auto",
-            "Shading mode for GLB models: 'Auto' (Unlit for face/unlit materials, Diffuse for body), 'Diffuse' (lit), or 'Unlit' (flat anime/toon look, no harsh face shadows).");
+            "Unlit",
+            "Default shading mode for GLB models: 'Unlit' (default, flat anime/toon look), 'Diffuse' (lit), or 'Auto' (Unlit for face/unlit materials, Diffuse for body).");
+
+        PerModelShading = Config.Bind(
+            "Rendering",
+            "PerModelShading",
+            "",
+            "Per-model shading overrides (semicolon-separated 'modelName=Diffuse;other=Auto'). Use '/customkit shading <diffuse|unlit|auto|default>' in chat.");
 
         HelmStepStool = Config.Bind(
             "Rendering",
@@ -202,6 +211,12 @@ public class CustomKit : BaseUnityPlugin
             false,
             "Test mode: replace AI player models with your currently equipped custom model to preview how other players look (e.g. manning guns or repairing).");
 
+        EnableDebugLogging = Config.Bind(
+            "Testing",
+            "EnableDebugLogging",
+            false,
+            "Enable verbose debug logging (GLB load timings, material/bone/spring/face diagnostics, UI hierarchy, sync details).");
+
         LastEquippedModelId = Config.Bind(
             "State",
             "LastEquippedModelId",
@@ -209,12 +224,23 @@ public class CustomKit : BaseUnityPlugin
             "Model ID or local filename last equipped by the local player.");
     }
 
+    public static bool IsDebugLoggingEnabled => EnableDebugLogging != null && EnableDebugLogging.Value;
+
     public static void Log(string message)
     {
         var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss");
         var frame = new StackFrame(1, false);
         var classFullName = frame.GetMethod()?.DeclaringType?.FullName ?? nameof(CustomKit);
         UnityEngine.Debug.Log($"{timestamp} [INFO] {classFullName} - {message}");
+    }
+
+    public static void LogDebug(string message)
+    {
+        if (!IsDebugLoggingEnabled) return;
+        var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss");
+        var frame = new StackFrame(1, false);
+        var classFullName = frame.GetMethod()?.DeclaringType?.FullName ?? nameof(CustomKit);
+        UnityEngine.Debug.Log($"{timestamp} [DEBUG] {classFullName} - {message}");
     }
 
     public static void LogWarning(string message)
@@ -277,6 +303,83 @@ public class CustomKit : BaseUnityPlugin
     {
         return string.IsNullOrEmpty(value) || value.Trim().Length == 0;
     }
+
+    public static string NormalizeShadingMode(string mode)
+    {
+        if (IsNullOrWhiteSpace(mode)) return null;
+        var lower = mode.Trim().ToLowerInvariant();
+        if (lower == "unlit") return "Unlit";
+        if (lower == "diffuse" || lower == "lit") return "Diffuse";
+        if (lower == "auto") return "Auto";
+        return null;
+    }
+
+    private static Dictionary<string, string> ParsePerModelShadingMap()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var raw = PerModelShading != null ? PerModelShading.Value : null;
+        if (IsNullOrWhiteSpace(raw)) return map;
+
+        var entries = raw.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var entry = entries[i].Trim();
+            int eq = entry.IndexOf('=');
+            if (eq <= 0 || eq + 1 >= entry.Length) continue;
+            var key = entry.Substring(0, eq).Trim();
+            var val = NormalizeShadingMode(entry.Substring(eq + 1));
+            if (!IsNullOrWhiteSpace(key) && val != null)
+            {
+                map[key] = val;
+            }
+        }
+        return map;
+    }
+
+    public static string GetModelShadingOverride(string modelId, string displayName)
+    {
+        var map = ParsePerModelShadingMap();
+        string val;
+        if (!IsNullOrWhiteSpace(displayName) && map.TryGetValue(displayName.Trim(), out val)) return val;
+        if (!IsNullOrWhiteSpace(modelId) && map.TryGetValue(modelId.Trim(), out val)) return val;
+        return null;
+    }
+
+    public static void SetModelShadingOverride(string modelId, string displayName, string shadingMode)
+    {
+        if (PerModelShading == null) return;
+        var map = ParsePerModelShadingMap();
+
+        if (!IsNullOrWhiteSpace(modelId)) map.Remove(modelId.Trim());
+        if (!IsNullOrWhiteSpace(displayName)) map.Remove(displayName.Trim());
+
+        var normalized = NormalizeShadingMode(shadingMode);
+        var storeKey = !IsNullOrWhiteSpace(displayName) ? displayName.Trim() : modelId?.Trim();
+        if (normalized != null && !IsNullOrWhiteSpace(storeKey))
+        {
+            map[storeKey] = normalized;
+        }
+
+        var parts = new List<string>(map.Count);
+        foreach (var kv in map)
+        {
+            parts.Add($"{kv.Key}={kv.Value}");
+        }
+        parts.Sort(StringComparer.OrdinalIgnoreCase);
+        PerModelShading.Value = string.Join(";", parts.ToArray());
+    }
+
+    public static string ResolveEffectiveShading(string modelId, string displayName, ModelTransformConfig config)
+    {
+        var userOverride = GetModelShadingOverride(modelId, displayName);
+        if (userOverride != null) return userOverride;
+
+        var jsonOverride = config != null ? NormalizeShadingMode(config.Shading) : null;
+        if (jsonOverride != null) return jsonOverride;
+
+        var globalMode = ModelShading != null ? NormalizeShadingMode(ModelShading.Value) : null;
+        return globalMode ?? "Unlit";
+    }
 }
 
 [HarmonyPatch]
@@ -297,7 +400,7 @@ public class CustomKitManager : MonoBehaviour
         if (_initialized) return;
         _initialized = true;
 
-        CustomKit.Log("Initializing CustomKit services...");
+        CustomKit.LogDebug("Initializing CustomKit services...");
         _gameObject = new GameObject(PluginInfo.PLUGIN_NAME);
         DontDestroyOnLoad(_gameObject);
 
@@ -309,7 +412,7 @@ public class CustomKitManager : MonoBehaviour
 
     private void Start()
     {
-        CustomKit.Log("CustomKitManager started.");
+        CustomKit.LogDebug("CustomKitManager started.");
         ModelLibrary.ScanLocalModels();
     }
 

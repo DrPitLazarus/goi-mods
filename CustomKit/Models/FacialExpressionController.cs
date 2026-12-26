@@ -267,7 +267,7 @@ public class FacialExpressionController : MonoBehaviour
 
         if (HasFacialRig)
         {
-            CustomKit.Log($"FacialExpressionController initialized on '{_customRoot.name}': {_faceBones.Count} face bone(s), {_blendShapes.Count} blendshape binding(s), faceScale={_faceScale:0.00}.");
+            CustomKit.LogDebug($"FacialExpressionController initialized on '{_customRoot.name}': {_faceBones.Count} face bone(s), {_blendShapes.Count} blendshape binding(s), faceScale={_faceScale:0.00}.");
         }
 
         return _faceBones.Count + _blendShapes.Count;

@@ -547,7 +547,7 @@ public class SkeletonRetargeter : MonoBehaviour
             _facialController = null;
         }
 
-        CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}, armDeficit={_staticArmReachDeficit:0.00}m, springBones={_springSimulator?.SimulatedBoneCount ?? 0}, faceBindings={faceBindings}).");
+        CustomKit.LogDebug($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}, armDeficit={_staticArmReachDeficit:0.00}m, springBones={_springSimulator?.SimulatedBoneCount ?? 0}, faceBindings={faceBindings}).");
         return _mappings.Count >= 4;
     }
 
@@ -1101,7 +1101,7 @@ public class SkeletonRetargeter : MonoBehaviour
 
         // In GoI's PlayerRig.transform local space, forward is always +Z and up is always +Y
         var correction = Quaternion.Inverse(qBindFrame);
-        CustomKit.Log($"GoI bindpose frame correction: bindUp={bindUp}, bindForward={bindForward}, euler={correction.eulerAngles}.");
+        CustomKit.LogDebug($"GoI bindpose frame correction: bindUp={bindUp}, bindForward={bindForward}, euler={correction.eulerAngles}.");
         return correction;
     }
 
@@ -1122,7 +1122,7 @@ public class SkeletonRetargeter : MonoBehaviour
             if (h > 0.1f)
             {
                 CustomHeadBindHeight = h;
-                CustomKit.Log($"Recorded standing Head height: custom={CustomHeadBindHeight:0.00}m vs GoI={GoiHeadBindHeight:0.00}m.");
+                CustomKit.LogDebug($"Recorded standing Head height: custom={CustomHeadBindHeight:0.00}m vs GoI={GoiHeadBindHeight:0.00}m.");
             }
         }
     }
@@ -1149,7 +1149,7 @@ public class SkeletonRetargeter : MonoBehaviour
         {
             scaleAdjust = Mathf.Clamp(scaleAdjust, 0.2f, 5f);
             _customRoot.localScale = _customRoot.localScale * scaleAdjust;
-            CustomKit.Log($"Aligned custom Head height from {customHeadY:0.00}m to GoI Head height {goiHeadY:0.00}m (scaleAdjust={scaleAdjust:0.000}).");
+            CustomKit.LogDebug($"Aligned custom Head height from {customHeadY:0.00}m to GoI Head height {goiHeadY:0.00}m (scaleAdjust={scaleAdjust:0.000}).");
         }
     }
 
@@ -1189,7 +1189,7 @@ public class SkeletonRetargeter : MonoBehaviour
             if (angle >= 5f && angle <= 75f)
             {
                 result[parentName] = Quaternion.FromToRotation(customDir, goiDir);
-                CustomKit.Log($"Aligned rest pose for '{parentName}' by {angle:0.0}° (A-pose/T-pose correction).");
+                CustomKit.LogDebug($"Aligned rest pose for '{parentName}' by {angle:0.0}° (A-pose/T-pose correction).");
             }
         }
 
@@ -1228,7 +1228,7 @@ public class SkeletonRetargeter : MonoBehaviour
             {
                 // Custom model faces opposite direction to GoI rig; rotate custom root 180 degrees around Y
                 _customRoot.localRotation = _customRoot.localRotation * Quaternion.Euler(0f, 180f, 0f);
-                CustomKit.Log("Auto-rotated custom rigged model 180° on Y to match GoI forward direction.");
+                CustomKit.LogDebug("Auto-rotated custom rigged model 180° on Y to match GoI forward direction.");
             }
         }
     }

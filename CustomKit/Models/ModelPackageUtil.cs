@@ -3,6 +3,7 @@ using LitJson;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -18,6 +19,91 @@ public static class ModelPackageUtil
     {
         ".obj", ".mtl", ".png", ".jpg", ".jpeg", ".json", ".txt"
     };
+
+    private const int MaxDecompressedGlbBytes = 128 * 1024 * 1024; // 128 MB safety cap against zip bombs
+
+    public static bool IsGzipBytes(byte[] bytes)
+    {
+        return bytes != null && bytes.Length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
+    }
+
+    public static bool IsFileGzipped(string filePath)
+    {
+        try
+        {
+            if (CustomKit.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+            using (var fs = File.OpenRead(filePath))
+            {
+                int b0 = fs.ReadByte();
+                int b1 = fs.ReadByte();
+                return b0 == 0x1F && b1 == 0x8B;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Compresses raw bytes using standard GZip with a deterministic zeroed MTIME header so identical inputs
+    /// always produce identical SHA-256 hashes for content-addressed server deduplication.
+    /// </summary>
+    public static byte[] CompressGzip(byte[] rawBytes)
+    {
+        if (rawBytes == null) return null;
+        using (var ms = new MemoryStream(Math.Max(256, rawBytes.Length / 3)))
+        {
+            using (var gz = new GZipStream(ms, CompressionMode.Compress, leaveOpen: true))
+            {
+                gz.Write(rawBytes, 0, rawBytes.Length);
+            }
+            var result = ms.ToArray();
+            // Zero GZip header MTIME bytes [4..7] to guarantee deterministic SHA-256 across platforms/runs
+            if (result.Length >= 10)
+            {
+                result[4] = 0;
+                result[5] = 0;
+                result[6] = 0;
+                result[7] = 0;
+            }
+            return result;
+        }
+    }
+
+    public static byte[] DecompressGzip(byte[] gzBytes)
+    {
+        if (gzBytes == null || gzBytes.Length < 10) return null;
+        using (var src = new MemoryStream(gzBytes))
+        using (var gz = new GZipStream(src, CompressionMode.Decompress))
+        using (var dst = new MemoryStream(Math.Min(MaxDecompressedGlbBytes, Math.Max(4096, gzBytes.Length * 3))))
+        {
+            var buf = new byte[32768];
+            int total = 0;
+            int read;
+            while ((read = gz.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += read;
+                if (total > MaxDecompressedGlbBytes)
+                {
+                    throw new IOException($"Decompressed GLB exceeds {MaxDecompressedGlbBytes / (1024 * 1024)} MB safety limit.");
+                }
+                dst.Write(buf, 0, read);
+            }
+            return dst.ToArray();
+        }
+    }
+
+    public static string GetModelBaseName(string filePath)
+    {
+        if (CustomKit.IsNullOrWhiteSpace(filePath)) return string.Empty;
+        var name = Path.GetFileName(filePath);
+        if (name.EndsWith(".glb.gz", StringComparison.OrdinalIgnoreCase))
+        {
+            return name.Substring(0, name.Length - 7);
+        }
+        return Path.GetFileNameWithoutExtension(name);
+    }
 
     public static string ComputeSha256Hex(byte[] bytes)
     {
@@ -72,8 +158,16 @@ public static class ModelPackageUtil
         if (descriptor.Format == CustomModelFormat.Glb)
         {
             uploadFormat = CustomModelFormat.Glb;
-            fileName = Path.GetFileName(descriptor.LocalPath);
-            return File.ReadAllBytes(descriptor.LocalPath);
+            var raw = File.ReadAllBytes(descriptor.LocalPath);
+            var origName = Path.GetFileName(descriptor.LocalPath);
+            if (IsGzipBytes(raw))
+            {
+                fileName = origName.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? origName : origName + ".gz";
+                return raw;
+            }
+
+            fileName = origName.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? origName : origName + ".gz";
+            return CompressGzip(raw);
         }
 
         if (descriptor.Format == CustomModelFormat.ObjPackage && File.Exists(descriptor.LocalPath))
@@ -303,11 +397,14 @@ public static class ModelPackageUtil
             else if (File.Exists(path))
             {
                 var dir = Path.GetDirectoryName(path);
-                var baseName = Path.GetFileNameWithoutExtension(path);
-                var candidate1 = Path.Combine(dir, baseName + ".json");
-                var candidate2 = Path.Combine(dir, "model.json");
+                var modelBase = GetModelBaseName(path);
+                var simpleBase = Path.GetFileNameWithoutExtension(path);
+                var candidate1 = Path.Combine(dir, modelBase + ".json");
+                var candidate2 = Path.Combine(dir, simpleBase + ".json");
+                var candidate3 = Path.Combine(dir, "model.json");
                 if (File.Exists(candidate1)) jsonPath = candidate1;
                 else if (File.Exists(candidate2)) jsonPath = candidate2;
+                else if (File.Exists(candidate3)) jsonPath = candidate3;
             }
 
             if (jsonPath != null)

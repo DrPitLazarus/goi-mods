@@ -689,7 +689,7 @@ public static class ObjLoader
             {
                 mat.color = new Color(mat.color.r * brightness, mat.color.g * brightness, mat.color.b * brightness, mat.color.a);
             }
-            CustomKit.Log($"OBJ material '{key}' using shader '{shader?.name}' and texture '{appliedTexPath}'.");
+            CustomKit.LogDebug($"OBJ material '{key}' using shader '{shader?.name}' and texture '{appliedTexPath}'.");
         }
         else
         {

@@ -862,7 +862,7 @@ public class CustomModelController : MonoBehaviour
 
                 smr.updateWhenOffscreen = true;
                 anyRebound = true;
-                CustomKit.Log($"Rebound SkinnedMeshRenderer '{smr.name}' ({matchCount}/{smr.bones.Length} bones matched GoI skeleton).");
+                CustomKit.LogDebug($"Rebound SkinnedMeshRenderer '{smr.name}' ({matchCount}/{smr.bones.Length} bones matched GoI skeleton).");
             }
         }
 

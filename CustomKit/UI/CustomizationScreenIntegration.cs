@@ -54,7 +54,7 @@ public class CustomModelTabView : MonoBehaviour
             BuildCustomModelBlock();
             SubscribeEvents();
             RebuildModelButtons();
-            CustomKit.Log("CustomModelTabView injected into UICharacterCustomizationScreen.");
+            CustomKit.LogDebug("CustomModelTabView injected into UICharacterCustomizationScreen.");
         }
         catch (Exception ex)
         {
@@ -241,11 +241,13 @@ public class CustomModelTabView : MonoBehaviour
             le.flexibleHeight = 0f;
         }
 
-        // Log container hierarchy & layout components for diagnostics
-        var layoutInfo = new System.Text.StringBuilder();
-        layoutInfo.Append($"CustomModelBlock built: outerContainer='{_outerContainer?.name}', hasScroll={_scrollRect != null}, hasButtonTemplate={_itemButtonTemplate != null}, hasStatusLabel={_statusLabel != null}. Hierarchy:");
-        AppendUiTree(_customModelBlock.transform, 0, layoutInfo);
-        CustomKit.Log(layoutInfo.ToString());
+        if (CustomKit.IsDebugLoggingEnabled)
+        {
+            var layoutInfo = new System.Text.StringBuilder();
+            layoutInfo.Append($"CustomModelBlock built: outerContainer='{_outerContainer?.name}', hasScroll={_scrollRect != null}, hasButtonTemplate={_itemButtonTemplate != null}, hasStatusLabel={_statusLabel != null}. Hierarchy:");
+            AppendUiTree(_customModelBlock.transform, 0, layoutInfo);
+            CustomKit.LogDebug(layoutInfo.ToString());
+        }
 
         // Create static buttons: Vanilla lives inside the scroll list; Expression controls & Model actions stay pinned below
         _vanillaButton = CreateActionButton("Vanilla (Default)", OnSelectVanillaClicked, _scrollContent);

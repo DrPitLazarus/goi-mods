@@ -230,9 +230,17 @@ public class UpdateChecker : MonoBehaviour
                 HandleAiTestCommand(rest);
                 break;
 
+            case "debug":
+                HandleDebugCommand(rest);
+                break;
+
+            case "compress":
+            case "gzip":
+                HandleCompressCommand();
+                break;
+
             case "debugtool":
-                SkeletonRetargeter.DebugToolLogging = !SkeletonRetargeter.DebugToolLogging;
-                CustomKit.SendConsoleChatMessage($"[CustomKit] Tool alignment debug logging {(SkeletonRetargeter.DebugToolLogging ? "ON" : "OFF")}.");
+                HandleDebugCommand("tool");
                 break;
 
             case "dumpbones":
@@ -264,15 +272,16 @@ public class UpdateChecker : MonoBehaviour
             "/customkit sync - Force sync other players' models\n" +
             "/customkit toggle - Enable/disable custom model rendering\n" +
             "/customkit brightness <0.2-1.5> - Adjust custom model brightness\n" +
-            "/customkit shading <auto|diffuse|unlit> - Switch GLB shading mode\n" +
+            "/customkit shading <diffuse|unlit|auto|default> - Set shading for current model (or 'global <mode>')\n" +
             "/customkit stool - Toggle wooden step-stool (off = spin wheel from bottom)\n" +
             "/customkit helm <stool|bottom|top> - Set short-character helm mode\n" +
             "/customkit physics [0.0-2.0] - Toggle hair/skirt physics or set intensity\n" +
             "/customkit face <mood|blink|on|off> - Set facial expression (neutral/smile/happy/sad/angry/surprised/smug/sleepy)\n" +
             "/customkit ai [on|off] - Test mode: apply your current model to AI players\n" +
+            "/customkit compress - GZip-compress local .glb files in Models/ to .glb.gz (~70% smaller)\n" +
             "/customkit folder - Open local Models/ folder\n" +
             "/customkit dumpbones - Log GoI PlayerRig bone names for rigging\n" +
-            "/customkit debugtool - Toggle tool/effect position debug logging\n" +
+            "/customkit debug [on|off|tool] - Toggle verbose debug or tool alignment logging\n" +
             "/customkit status | github | update");
     }
 
@@ -349,28 +358,91 @@ public class UpdateChecker : MonoBehaviour
     private static void HandleShadingCommand(string arg)
     {
         if (CustomKit.ModelShading == null) return;
-        var mode = (arg ?? string.Empty).Trim().ToLowerInvariant();
-        if (mode != "auto" && mode != "diffuse" && mode != "unlit")
+        var trimmed = (arg ?? string.Empty).Trim();
+        var lower = trimmed.ToLowerInvariant();
+
+        var localDesc = CustomKitManager.SyncService?.GetLocalEquippedDescriptor();
+
+        if (CustomKit.IsNullOrWhiteSpace(lower))
         {
-            CustomKit.SendConsoleChatMessage($"[CustomKit] Current ModelShading: {CustomKit.ModelShading.Value}. Usage: /customkit shading <auto|diffuse|unlit>");
+            string globalStr = CustomKit.NormalizeShadingMode(CustomKit.ModelShading.Value) ?? "Unlit";
+            if (localDesc != null)
+            {
+                string effective = CustomKit.ResolveEffectiveShading(localDesc.ModelId, localDesc.DisplayName, localDesc.TransformConfig);
+                bool hasPerModel = CustomKit.GetModelShadingOverride(localDesc.ModelId, localDesc.DisplayName) != null;
+                CustomKit.SendConsoleChatMessage(
+                    $"[CustomKit] Shading for '{localDesc.DisplayName}': {effective} ({(hasPerModel ? "per-model" : "default")}) | Global default: {globalStr}.\n" +
+                    "Usage: /customkit shading <diffuse|unlit|auto|default>  or  /customkit shading global <unlit|diffuse|auto>");
+            }
+            else
+            {
+                CustomKit.SendConsoleChatMessage(
+                    $"[CustomKit] Global default shading: {globalStr}.\n" +
+                    "Usage: /customkit shading <diffuse|unlit|auto|default>  or  /customkit shading global <unlit|diffuse|auto>");
+            }
             return;
         }
 
-        CustomKit.ModelShading.Value = char.ToUpperInvariant(mode[0]) + mode.Substring(1);
-        CustomKitManager.ModelLibrary?.UnloadAllTemplates();
-        foreach (var ctrl in CustomModelController.All)
+        // Global default change: "/customkit shading global <unlit|diffuse|auto>"
+        if (lower.StartsWith("global"))
         {
-            if (ctrl != null && ctrl.HasActiveCustomModel)
+            var gArg = trimmed.Length > 6 ? trimmed.Substring(6).Trim() : string.Empty;
+            var gMode = CustomKit.NormalizeShadingMode(gArg);
+            if (gMode == null)
             {
-                var desc = CustomKitManager.ModelLibrary?.GetDescriptor(ctrl.ActiveModelId);
-                if (desc != null)
+                CustomKit.SendConsoleChatMessage("[CustomKit] Usage: /customkit shading global <unlit|diffuse|auto>");
+                return;
+            }
+
+            CustomKit.ModelShading.Value = gMode;
+            CustomKitManager.ModelLibrary?.UnloadAllTemplates();
+            foreach (var ctrl in CustomModelController.All)
+            {
+                if (ctrl != null && ctrl.HasActiveCustomModel)
                 {
-                    ctrl.ClearCustomModel(clearPending: false);
-                    ctrl.ApplyModel(desc);
+                    var desc = CustomKitManager.ModelLibrary?.GetDescriptor(ctrl.ActiveModelId);
+                    if (desc != null)
+                    {
+                        ctrl.ClearCustomModel(clearPending: false);
+                        ctrl.ApplyModel(desc);
+                    }
                 }
             }
+            CustomKit.SendConsoleChatMessage($"[CustomKit] Global default shading set to {gMode} and reloaded active models.");
+            return;
         }
-        CustomKit.SendConsoleChatMessage($"[CustomKit] ModelShading set to {CustomKit.ModelShading.Value} and reloaded active models.");
+
+        // Per-model override for the currently equipped model
+        bool clearToDefault = lower == "default" || lower == "reset" || lower == "clear";
+        string perModelMode = clearToDefault ? null : CustomKit.NormalizeShadingMode(lower);
+        if (!clearToDefault && perModelMode == null)
+        {
+            CustomKit.SendConsoleChatMessage("[CustomKit] Usage: /customkit shading <diffuse|unlit|auto|default>  or  /customkit shading global <unlit|diffuse|auto>");
+            return;
+        }
+
+        if (localDesc == null)
+        {
+            CustomKit.SendConsoleChatMessage("[CustomKit] Equip a custom model first to set per-model shading (or use '/customkit shading global <unlit|diffuse|auto>').");
+            return;
+        }
+
+        CustomKit.SetModelShadingOverride(localDesc.ModelId, localDesc.DisplayName, perModelMode);
+        CustomKitManager.ModelLibrary?.UnloadTemplate(localDesc.ModelId);
+        foreach (var ctrl in CustomModelController.All)
+        {
+            if (ctrl != null && ctrl.HasActiveCustomModel &&
+                string.Equals(ctrl.ActiveModelId, localDesc.ModelId, StringComparison.OrdinalIgnoreCase))
+            {
+                ctrl.ClearCustomModel(clearPending: false);
+                ctrl.ApplyModel(localDesc);
+            }
+        }
+
+        string effectiveNow = CustomKit.ResolveEffectiveShading(localDesc.ModelId, localDesc.DisplayName, localDesc.TransformConfig);
+        CustomKit.SendConsoleChatMessage(clearToDefault
+            ? $"[CustomKit] Reset '{localDesc.DisplayName}' shading to default ({effectiveNow})."
+            : $"[CustomKit] Set '{localDesc.DisplayName}' shading to {effectiveNow} (per-model).");
     }
 
     private static void HandleHelmCommand(string arg)
@@ -523,6 +595,170 @@ public class UpdateChecker : MonoBehaviour
         {
             CustomKit.SendConsoleChatMessage(
                 $"[CustomKit] AI model preview DISABLED: restored {aiCount} AI player(s) to vanilla.");
+        }
+    }
+
+    private static void HandleDebugCommand(string arg)
+    {
+        if (CustomKit.EnableDebugLogging == null) return;
+
+        var token = (arg ?? string.Empty).Trim().ToLowerInvariant();
+        if (token == "tool" || token == "tools")
+        {
+            SkeletonRetargeter.DebugToolLogging = !SkeletonRetargeter.DebugToolLogging;
+            CustomKit.SendConsoleChatMessage(
+                $"[CustomKit] Tool alignment debug logging {(SkeletonRetargeter.DebugToolLogging ? "ON" : "OFF")}.");
+            return;
+        }
+
+        if (token == "on" || token == "enable" || token == "true" || token == "1")
+        {
+            CustomKit.EnableDebugLogging.Value = true;
+        }
+        else if (token == "off" || token == "disable" || token == "false" || token == "0")
+        {
+            CustomKit.EnableDebugLogging.Value = false;
+        }
+        else if (CustomKit.IsNullOrWhiteSpace(token))
+        {
+            CustomKit.EnableDebugLogging.Value = !CustomKit.EnableDebugLogging.Value;
+        }
+        else
+        {
+            CustomKit.SendConsoleChatMessage("[CustomKit] Usage: /customkit debug [on|off|tool]");
+            return;
+        }
+
+        CustomKit.SendConsoleChatMessage(
+            $"[CustomKit] Verbose debug logging {(CustomKit.EnableDebugLogging.Value ? "ENABLED" : "DISABLED")}.");
+    }
+
+    private static bool _isCompressing;
+
+    private static void HandleCompressCommand()
+    {
+        if (_isCompressing)
+        {
+            CustomKit.SendConsoleChatMessage("[CustomKit] GLB compression is already running...");
+            return;
+        }
+        if (CustomKitManager.Instance == null) return;
+        CustomKitManager.Instance.StartCoroutine(CompressLocalGlbsCoroutine());
+    }
+
+    private static IEnumerator CompressLocalGlbsCoroutine()
+    {
+        _isCompressing = true;
+        try
+        {
+            if (!System.IO.Directory.Exists(CustomKit.ModelsDirectory))
+            {
+                CustomKit.SendConsoleChatMessage("[CustomKit] Models directory does not exist.");
+                yield break;
+            }
+
+            var glbFiles = System.IO.Directory.GetFiles(CustomKit.ModelsDirectory, "*.glb", System.IO.SearchOption.AllDirectories);
+            if (glbFiles.Length == 0)
+            {
+                CustomKit.SendConsoleChatMessage("[CustomKit] No uncompressed .glb files found in Models/ (already compressed or empty).");
+                yield break;
+            }
+
+            var activeDisplayName = CustomKitManager.SyncService?.GetLocalEquippedDescriptor()?.DisplayName;
+            CustomKit.SendConsoleChatMessage($"[CustomKit] Compressing {glbFiles.Length} local .glb file(s) to .glb.gz in the background...");
+
+            int converted = 0;
+            int skipped = 0;
+            int failed = 0;
+            long bytesBefore = 0;
+            long bytesAfter = 0;
+            bool done = false;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    for (int i = 0; i < glbFiles.Length; i++)
+                    {
+                        var srcPath = glbFiles[i];
+                        try
+                        {
+                            var dstPath = srcPath + ".gz";
+                            if (System.IO.File.Exists(dstPath))
+                            {
+                                skipped++;
+                                continue;
+                            }
+
+                            var raw = System.IO.File.ReadAllBytes(srcPath);
+                            if (ModelPackageUtil.IsGzipBytes(raw))
+                            {
+                                skipped++;
+                                continue;
+                            }
+
+                            var gz = ModelPackageUtil.CompressGzip(raw);
+                            var verify = ModelPackageUtil.DecompressGzip(gz);
+                            if (verify == null || verify.Length != raw.Length)
+                            {
+                                failed++;
+                                continue;
+                            }
+
+                            var tmpPath = dstPath + ".tmp";
+                            System.IO.File.WriteAllBytes(tmpPath, gz);
+                            if (System.IO.File.Exists(dstPath)) System.IO.File.Delete(dstPath);
+                            System.IO.File.Move(tmpPath, dstPath);
+                            System.IO.File.Delete(srcPath);
+
+                            bytesBefore += raw.Length;
+                            bytesAfter += gz.Length;
+                            converted++;
+                        }
+                        catch (Exception ex)
+                        {
+                            CustomKit.LogError($"Failed compressing '{srcPath}': {ex.Message}");
+                            failed++;
+                        }
+                    }
+                }
+                finally
+                {
+                    done = true;
+                }
+            });
+
+            while (!done) yield return null;
+
+            CustomKitManager.ModelLibrary?.ScanLocalModels();
+            if (!CustomKit.IsNullOrWhiteSpace(activeDisplayName))
+            {
+                var rebind = CustomKitManager.ModelLibrary?.FindByNameOrId(activeDisplayName);
+                if (rebind != null)
+                {
+                    CustomKitManager.SyncService?.EquipLocalModel(rebind, uploadToServer: CustomKit.AutoUploadOnEquip == null || CustomKit.AutoUploadOnEquip.Value);
+                }
+            }
+
+            if (converted > 0)
+            {
+                double mbBefore = bytesBefore / (1024.0 * 1024.0);
+                double mbAfter = bytesAfter / (1024.0 * 1024.0);
+                double mbSaved = (bytesBefore - bytesAfter) / (1024.0 * 1024.0);
+                double pctSaved = bytesBefore > 0 ? (100.0 * (bytesBefore - bytesAfter) / bytesBefore) : 0.0;
+                CustomKit.SendConsoleChatMessage(
+                    $"[CustomKit] Compressed {converted} GLB file(s): {mbBefore:0.0} MB -> {mbAfter:0.0} MB (saved {mbSaved:0.0} MB, {pctSaved:0}%)" +
+                    (skipped > 0 ? $" | skipped {skipped}" : "") +
+                    (failed > 0 ? $" | failed {failed}" : "") + ".");
+            }
+            else
+            {
+                CustomKit.SendConsoleChatMessage($"[CustomKit] Compression finished: 0 converted, {skipped} skipped, {failed} failed.");
+            }
+        }
+        finally
+        {
+            _isCompressing = false;
         }
     }
 

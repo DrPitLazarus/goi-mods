@@ -132,7 +132,7 @@ public class SpringBoneSimulator : MonoBehaviour
 
         if (_nodes.Count > 0)
         {
-            CustomKit.Log($"SpringBoneSimulator initialized on '{_customRoot.name}': {_nodes.Count} spring bone(s), {_colliders.Count} body collider(s).");
+            CustomKit.LogDebug($"SpringBoneSimulator initialized on '{_customRoot.name}': {_nodes.Count} spring bone(s), {_colliders.Count} body collider(s).");
         }
 
         return _nodes.Count;

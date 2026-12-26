@@ -16,7 +16,7 @@ This document defines the HTTP REST API contract expected by the `CustomKit` cli
    - `modelId` can equal `sha256` (recommended) or any unique server-assigned string.
 
 2. **Supported Model Formats (`format` field)**
-   - `"glb"` — Self-contained glTF 2.0 binary file (`.glb`) with meshes, skeleton/skinning, and embedded textures
+   - `"glb"` — Self-contained glTF 2.0 binary file (`.glb` or GZip-compressed `.glb.gz`; clients automatically GZip-compress GLB uploads and transparently detect GZip magic bytes `1F 8B` on load/cache, saving ~70% storage & bandwidth)
    - `"assetbundle"` — Unity 5.5.4 `StandaloneWindows` AssetBundle file (`.assetbundle`)
    - `"obj"` — Single Wavefront `.obj` file
    - `"obj_zip"` — ZIP archive (`.ckobj`) containing `.obj`, `.mtl`, `.png`/`.jpg` textures, and optional `model.json`
@@ -78,6 +78,7 @@ If not found, return `200 OK` with `{ "exists": false }` (or `404 Not Found`).
 **Server Validation Recommendations:**
 - Enforce maximum upload size (e.g., 25 MB, matching client `MaxDownloadSizeMB`).
 - Recompute SHA-256 server-side and verify it matches `sha256`.
+- For `"glb"`, accept either raw glTF binary magic header (`46 54 6C 67` / `"glTF"`) or GZip magic header (`1F 8B`).
 - For `"assetbundle"`, verify UnityFS/UnityRaw magic header.
 - For `"obj_zip"`, validate ZIP entries only contain `.obj`, `.mtl`, `.png`, `.jpg`, `.jpeg`, `.json`, `.txt` and no path traversal (`..`).
 - Rate-limit uploads per `userId` / IP.

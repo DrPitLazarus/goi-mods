@@ -115,7 +115,19 @@ public static class GlbLoader
         }
 
         byte[] fileBytes = File.ReadAllBytes(glbFilePath);
-        if (fileBytes.Length < 20)
+        if (ModelPackageUtil.IsGzipBytes(fileBytes))
+        {
+            try
+            {
+                fileBytes = ModelPackageUtil.DecompressGzip(fileBytes);
+            }
+            catch (Exception ex)
+            {
+                errorMsg = $"Failed to decompress gzipped GLB '{glbFilePath}': {ex.Message}";
+                return null;
+            }
+        }
+        if (fileBytes == null || fileBytes.Length < 20)
         {
             errorMsg = $"GLB file too small: {glbFilePath}";
             return null;
@@ -192,7 +204,7 @@ public static class GlbLoader
         return ctx;
     }
 
-    public static GameObject LoadGlbToTemplate(string glbFilePath, ModelTransformConfig config, string templateName)
+    public static GameObject LoadGlbToTemplate(string glbFilePath, ModelTransformConfig config, string templateName, string shadingModeOverride = null)
     {
         var ctx = ParseGlbOffMainThread(glbFilePath, out string err);
         if (ctx == null)
@@ -202,7 +214,7 @@ public static class GlbLoader
         }
 
         LoadImagesAndTextures(ctx);
-        BuildMaterials(ctx);
+        BuildMaterials(ctx, shadingModeOverride);
 
         var rootName = !CustomKit.IsNullOrWhiteSpace(templateName)
             ? templateName
@@ -215,7 +227,7 @@ public static class GlbLoader
 
         FinalizeTemplateBounds(rootGo, config);
 
-        CustomKit.Log($"Loaded GLB model '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} materials, {ctx.Textures.Length} textures).");
+        CustomKit.LogDebug($"Loaded GLB model '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} materials, {ctx.Textures.Length} textures).");
         return rootGo;
     }
 
@@ -227,7 +239,8 @@ public static class GlbLoader
         string glbFilePath,
         ModelTransformConfig config,
         string templateName,
-        Action<GameObject> onComplete)
+        Action<GameObject> onComplete,
+        string shadingModeOverride = null)
     {
         var swTotal = System.Diagnostics.Stopwatch.StartNew();
         GlbContext ctx = null;
@@ -276,7 +289,7 @@ public static class GlbLoader
         long msTex = swTotal.ElapsedMilliseconds - tTexStart;
 
         long tMatStart = swTotal.ElapsedMilliseconds;
-        BuildMaterials(ctx);
+        BuildMaterials(ctx, shadingModeOverride);
         long msMat = swTotal.ElapsedMilliseconds - tMatStart;
         yield return null;
 
@@ -312,7 +325,7 @@ public static class GlbLoader
         // Yield 1 frame before invoking onComplete so template finalization & first-instance spawn never share a frame
         yield return null;
 
-        CustomKit.Log($"Loaded GLB async '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} mats, {ctx.Textures.Length} tex) [worker={msWorker}ms, tex={msTex}ms, mat={msMat}ms, nodes={msNodes}ms, mesh={msMeshes}ms, bounds={msBounds}ms].");
+        CustomKit.LogDebug($"Loaded GLB async '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} mats, {ctx.Textures.Length} tex) [worker={msWorker}ms, tex={msTex}ms, mat={msMat}ms, nodes={msNodes}ms, mesh={msMeshes}ms, bounds={msBounds}ms].");
         onComplete?.Invoke(rootGo);
     }
 
@@ -536,7 +549,7 @@ public static class GlbLoader
         return shader;
     }
 
-    private static void BuildMaterials(GlbContext ctx)
+    private static void BuildMaterials(GlbContext ctx, string shadingModeOverride = null)
     {
         var defaultShader = FindDiffuseShader("OPAQUE", false);
         // Only scan external sidecar textures lazily (and NEVER recursively scan the top-level Models/ folder!)
@@ -678,7 +691,9 @@ public static class GlbLoader
                 m["extensions"].IsObject &&
                 ModelTransformConfig.HasKey(m["extensions"], "KHR_materials_unlit");
 
-            string shadingMode = CustomKit.ModelShading != null ? CustomKit.ModelShading.Value : "Auto";
+            string shadingMode = !CustomKit.IsNullOrWhiteSpace(shadingModeOverride)
+                ? shadingModeOverride
+                : (CustomKit.ModelShading != null ? CustomKit.ModelShading.Value : "Unlit");
             bool isFaceOrEyeMaterial = !CustomKit.IsNullOrWhiteSpace(matName) &&
                 (matName.IndexOf("face", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  matName.IndexOf("eye", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -708,7 +723,7 @@ public static class GlbLoader
                 {
                     mat.color = new Color(brightness, brightness, brightness, baseColor.a);
                 }
-                CustomKit.Log($"GLB material '{matName}' using shader '{shader?.name}' and texture '{baseTex.name}' (brightness={brightness:0.00}).");
+                CustomKit.LogDebug($"GLB material '{matName}' using shader '{shader?.name}' and texture '{baseTex.name}' (brightness={brightness:0.00}).");
             }
             else
             {
@@ -772,7 +787,7 @@ public static class GlbLoader
 
                     mat.mainTextureScale = new Vector2(scaleX, scaleY);
                     mat.mainTextureOffset = new Vector2(offsetX, 1f - scaleY - offsetY);
-                    CustomKit.Log($"GLB material '{matName}' KHR_texture_transform: scale=({scaleX:0.###},{scaleY:0.###}), offset=({offsetX:0.###},{offsetY:0.###}), texCoord={baseTexCoord}.");
+                    CustomKit.LogDebug($"GLB material '{matName}' KHR_texture_transform: scale=({scaleX:0.###},{scaleY:0.###}), offset=({offsetX:0.###},{offsetY:0.###}), texCoord={baseTexCoord}.");
                 }
             }
 
@@ -1967,7 +1982,7 @@ public static class GlbLoader
 
         if (!hasBounds || bounds.size.y < 1e-6f) return;
 
-        CustomKit.Log($"GLB measured rendered bounds: size={bounds.size} min={bounds.min} max={bounds.max}");
+        CustomKit.LogDebug($"GLB measured rendered bounds: size={bounds.size} min={bounds.min} max={bounds.max}");
 
         float scaleFactor = 1f;
         if (forceTargetHeight)
@@ -2019,7 +2034,7 @@ public static class GlbLoader
 
         normalizer.transform.localScale = Vector3.one * scaleFactor;
         normalizer.transform.localPosition = shift;
-        CustomKit.Log($"GLB height={bounds.size.y * scaleFactor:0.00}m (original={bounds.size.y:0.0000}m, scale={scaleFactor:0.000}, forceTarget={forceTargetHeight}).");
+        CustomKit.LogDebug($"GLB height={bounds.size.y * scaleFactor:0.00}m (original={bounds.size.y:0.0000}m, scale={scaleFactor:0.000}, forceTarget={forceTargetHeight}).");
     }
 
     private static Bounds TransformBounds(Transform meshTransform, Transform rootTransform, Bounds localBounds)
