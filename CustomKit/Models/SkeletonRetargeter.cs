@@ -229,8 +229,9 @@ public class SkeletonRetargeter : MonoBehaviour
     private GameObject _stepStoolObject;
     private float _builtStoolHeight;
 
-    // Optional SpringBoneSimulator stepped right after humanoid retargeting & Arm IK so there is zero 1-frame lag
+    // Optional SpringBoneSimulator & FacialExpressionController stepped right after humanoid retargeting & Arm IK
     private SpringBoneSimulator _springSimulator;
+    private FacialExpressionController _facialController;
 
     // Limb parent -> child pairs used to automatically align A-pose <-> T-pose rest angles
     private static readonly KeyValuePair<string, string>[] LimbAlignmentPairs =
@@ -334,7 +335,11 @@ public class SkeletonRetargeter : MonoBehaviour
             UsedBindPoses = true;
         }
 
-        // Collect all candidate bone transforms from the custom model (preferring bones referenced by SkinnedMeshRenderers)
+        // Collect all candidate bone transforms from the custom model:
+        // 1. Skinned bones + their transform ancestors first (gives weighted bones priority on duplicate names).
+        // 2. Remaining non-renderer hierarchy transforms under _customRoot so unweighted distal bones
+        //    (e.g. Wrist_L/R and fingers on outfits with long sleeves covering the hands) are still found
+        //    for tool anchoring and Helm/Turret Hand IK.
         var customBonesList = new List<Transform>();
         var customBonesSet = new HashSet<Transform>();
         foreach (var smr in customInstance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -343,15 +348,28 @@ public class SkeletonRetargeter : MonoBehaviour
             for (int i = 0; i < smr.bones.Length; i++)
             {
                 var b = smr.bones[i];
-                if (b != null && customBonesSet.Add(b))
+                while (b != null && b != _customRoot)
                 {
-                    customBonesList.Add(b);
+                    if (customBonesSet.Add(b))
+                    {
+                        customBonesList.Add(b);
+                    }
+                    b = b.parent;
                 }
             }
         }
         if (customBonesList.Count == 0)
         {
             return false;
+        }
+        foreach (var t in customInstance.GetComponentsInChildren<Transform>(true))
+        {
+            if (t == null || t == _customRoot) continue;
+            if (t.GetComponent<Renderer>() != null || t.GetComponent<MeshFilter>() != null) continue;
+            if (customBonesSet.Add(t))
+            {
+                customBonesList.Add(t);
+            }
         }
 
         var customByName = new Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
@@ -495,7 +513,16 @@ public class SkeletonRetargeter : MonoBehaviour
             }
         }
 
-        CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}, armDeficit={_staticArmReachDeficit:0.00}m, springBones={_springSimulator?.SimulatedBoneCount ?? 0}).");
+        // Attach & initialize facial expression, auto-blink, and vanilla mouth/eyelid sync controller
+        _facialController = customInstance.GetComponent<FacialExpressionController>() ?? customInstance.AddComponent<FacialExpressionController>();
+        int faceBindings = _facialController.Initialize(_playerRig, _playerGraphics, customInstance, matchedPairs, goiBonesByName, goiBindRotInRig, drivenByRetargeter: true);
+        if (faceBindings == 0)
+        {
+            Destroy(_facialController);
+            _facialController = null;
+        }
+
+        CustomKit.Log($"SkeletonRetargeter initialized: mapped {_mappings.Count} humanoid bone(s) onto '{_customRoot.name}' (usedBindPoses={UsedBindPoses}, armDeficit={_staticArmReachDeficit:0.00}m, springBones={_springSimulator?.SimulatedBoneCount ?? 0}, faceBindings={faceBindings}).");
         return _mappings.Count >= 4;
     }
 
@@ -798,8 +825,8 @@ public class SkeletonRetargeter : MonoBehaviour
         var woodMat = new Material(shader) { color = new Color(0.28f, 0.19f, 0.12f, 1f) };
         var brassMat = new Material(shader) { color = new Color(0.55f, 0.43f, 0.22f, 1f) };
 
-        float width = 0.46f;
-        float depth = 0.36f;
+        float width = 0.66f;
+        float depth = 0.50f;
         float topThick = Mathf.Min(0.045f, height * 0.3f);
         float legHeight = Mathf.Max(0.01f, height - topThick);
         float legThick = 0.05f;
@@ -1052,6 +1079,12 @@ public class SkeletonRetargeter : MonoBehaviour
             _springSimulator.StepSimulation(Time.deltaTime);
         }
 
+        // Step facial expressions, auto-blinking, and vanilla GoI mouth/eyelid sync
+        if (_facialController != null)
+        {
+            _facialController.StepExpressions(Time.deltaTime);
+        }
+
         // Shift ONLY the instantiated equipmentPrefab child (never PlayerEquipment itself!) so GoI's layered/additive
         // tool swing animations on Spanner/Pipe Wrench/DynaBuff/Fire Ext never accumulate drift or float away!
         if (animLogic != null && animLogic.equipmentPrefab != null && _goiRightHand != null && _customRightHand != null)
@@ -1216,7 +1249,23 @@ public class SkeletonRetargeter : MonoBehaviour
                lower.Contains("_ctrl") ||
                lower.Contains("ctrl_") ||
                lower.Contains("_end") ||
-               lower.StartsWith("sp_");
+               lower.StartsWith("sp_") ||
+               // Exclude facial bones so finger/limb substring fallbacks (e.g. "middle01l")
+               // can never bind to Eye_middle_01_L/R, Mouth_middle_L/R, etc.
+               lower.Contains("eye") ||
+               lower.Contains("mouth") ||
+               lower.Contains("cheek") ||
+               lower.Contains("chin") ||
+               lower.Contains("nose") ||
+               lower.Contains("tongue") ||
+               lower.Contains("tooth") ||
+               lower.Contains("tear") ||
+               lower.Contains("jaw") ||
+               lower.Contains("mayu") ||
+               lower.Contains("m_line") ||
+               lower.Contains("brow") ||
+               lower.Contains("lash") ||
+               lower.Contains("lip");
     }
 
     private static string NormalizeBoneName(string name)

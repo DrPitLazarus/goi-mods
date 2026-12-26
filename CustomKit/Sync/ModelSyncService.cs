@@ -5,6 +5,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -282,39 +283,61 @@ public class ModelSyncService : MonoBehaviour
             if (descriptor.Source == CustomModelSource.Local &&
                 (CustomKit.AutoUploadOnEquip == null || CustomKit.AutoUploadOnEquip.Value))
             {
-                string fileName;
-                CustomModelFormat uploadFormat;
-                byte[] payload;
-                try
+                // Skip stale equip requests if the user already clicked another model while browsing
+                if (!string.Equals(LocalEquippedModelId, descriptor.ModelId, StringComparison.OrdinalIgnoreCase))
                 {
-                    payload = ModelPackageUtil.BuildUploadPayload(descriptor, out fileName, out uploadFormat);
-                }
-                catch (Exception ex)
-                {
-                    var err = $"Failed packaging model: {ex.Message}";
-                    CustomKit.LogError(err);
-                    SetStatus(err);
-                    onComplete?.Invoke(false, err);
                     yield break;
                 }
 
-                var sha = ModelPackageUtil.ComputeSha256Hex(payload);
-                descriptor.Sha256 = sha;
-                descriptor.ModelId = sha;
-                descriptor.FileSizeBytes = payload.Length;
-                LocalEquippedModelId = sha;
+                string sha = descriptor.Sha256;
+                string fileName = Path.GetFileName(descriptor.LocalPath);
+                CustomModelFormat uploadFormat = descriptor.Format;
+                byte[] payload = null;
+
+                // Only package/hash upfront if we don't already have a precomputed SHA-256 (e.g. ObjPackage folder)
+                if (CustomKit.IsNullOrWhiteSpace(sha) || descriptor.Format == CustomModelFormat.ObjPackage)
+                {
+                    Exception pkgErr = null;
+                    bool pkgDone = false;
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            payload = ModelPackageUtil.BuildUploadPayload(descriptor, out fileName, out uploadFormat);
+                            sha = ModelPackageUtil.ComputeSha256Hex(payload);
+                        }
+                        catch (Exception ex) { pkgErr = ex; }
+                        finally { pkgDone = true; }
+                    });
+                    while (!pkgDone) yield return null;
+
+                    if (pkgErr != null)
+                    {
+                        var err = $"Failed packaging model: {pkgErr.Message}";
+                        CustomKit.LogError(err);
+                        SetStatus(err);
+                        onComplete?.Invoke(false, err);
+                        yield break;
+                    }
+
+                    descriptor.Sha256 = sha;
+                    descriptor.ModelId = sha;
+                    descriptor.FileSizeBytes = payload.Length;
+                    LocalEquippedModelId = sha;
+                }
 
                 var maxBytes = (long)(CustomKit.MaxDownloadSizeMB != null ? CustomKit.MaxDownloadSizeMB.Value : 25) * 1024L * 1024L;
-                if (payload.Length > maxBytes)
+                long knownSize = payload != null ? payload.Length : descriptor.FileSizeBytes;
+                if (knownSize > maxBytes)
                 {
-                    var err = $"Model exceeds max size ({payload.Length / (1024 * 1024)} MB > {maxBytes / (1024 * 1024)} MB). Equipped locally only.";
+                    var err = $"Model exceeds max size ({knownSize / (1024 * 1024)} MB > {maxBytes / (1024 * 1024)} MB). Equipped locally only.";
                     CustomKit.LogWarning(err);
                     SetStatus(err);
                     onComplete?.Invoke(false, err);
                     yield break;
                 }
 
-                // Step 1: Check if model hash already exists on server to avoid redundant upload
+                // Step 1: Check if model hash already exists on server BEFORE reading file bytes off disk!
                 bool existsOnServer = false;
                 SetStatus($"Checking server for '{descriptor.DisplayName}'...");
                 using (var headReq = UnityWebRequest.Get(CustomKit.GetApiUrl($"models/{sha}/exists")))
@@ -336,9 +359,36 @@ public class ModelSyncService : MonoBehaviour
                     }
                 }
 
-                // Step 2: Upload if not yet on server
+                if (!string.Equals(LocalEquippedModelId, descriptor.ModelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    yield break;
+                }
+
+                // Step 2: Upload if not yet on server (read file bytes on ThreadPool so UI never hitches!)
                 if (!existsOnServer)
                 {
+                    if (payload == null)
+                    {
+                        Exception readErr = null;
+                        bool readDone = false;
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            try { payload = ModelPackageUtil.BuildUploadPayload(descriptor, out fileName, out uploadFormat); }
+                            catch (Exception ex) { readErr = ex; }
+                            finally { readDone = true; }
+                        });
+                        while (!readDone) yield return null;
+
+                        if (readErr != null || payload == null)
+                        {
+                            var err = $"Failed reading model for upload: {readErr?.Message}";
+                            CustomKit.LogError(err);
+                            SetStatus(err);
+                            onComplete?.Invoke(false, err);
+                            yield break;
+                        }
+                    }
+
                     SetStatus($"Uploading '{descriptor.DisplayName}' ({FormatBytes(payload.Length)})...");
                     var form = new WWWForm();
                     form.AddField("userId", userId);

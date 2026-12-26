@@ -128,6 +128,24 @@ public class CustomModelController : MonoBehaviour
         }
     }
 
+    public static void ClearPreviewPoolForModel(string modelId)
+    {
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl != null) ctrl.EvictFromPreviewPool(modelId);
+        }
+    }
+
+    public static void ClearAllPreviewPools()
+    {
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl != null) ctrl.DestroyPreviewPool();
+        }
+    }
+
     private void Awake()
     {
         PlayerGraphics = GetComponent<PlayerGraphics>();
@@ -141,6 +159,7 @@ public class CustomModelController : MonoBehaviour
     {
         ActiveControllers.Remove(this);
         DestroyCustomInstance();
+        DestroyPreviewPool();
     }
 
     private void LateUpdate()
@@ -210,12 +229,27 @@ public class CustomModelController : MonoBehaviour
 
     public void ClearCustomModel(bool clearPending = true)
     {
+        _loadGeneration++;
         if (clearPending)
         {
             _activeDescriptor = null;
         }
 
-        DestroyCustomInstance();
+        if (!clearPending)
+        {
+            // Explicit reload (brightness/shading change): destroy active & pooled instances cleanly
+            DestroyCustomInstance();
+            DestroyPreviewPool();
+        }
+        else if (IsPreviewAvatar && _customInstance != null && !CustomKit.IsNullOrWhiteSpace(_activeInstanceModelId))
+        {
+            ParkActiveInstanceInPreviewPool();
+        }
+        else
+        {
+            DestroyCustomInstance();
+        }
+
         RestoreVanillaRenderers();
         OnModelChanged?.Invoke(this);
     }
@@ -272,28 +306,93 @@ public class CustomModelController : MonoBehaviour
         }
     }
 
+    private const int MaxPreviewPoolSize = 8;
+    private readonly Dictionary<string, GameObject> _previewPool = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _previewPoolOrder = new List<string>();
+    private PlayerRig _previewPoolRig;
+    private string _activeInstanceModelId;
+    private int _loadGeneration;
+
     private void RebuildInstance()
     {
-        DestroyCustomInstance();
+        int myGen = ++_loadGeneration;
 
         if (_activeDescriptor == null || PlayerGraphics == null || PlayerGraphics.playerRig == null)
         {
+            DestroyCustomInstance();
             return;
         }
 
         if (CustomKitManager.ModelLibrary == null)
         {
+            DestroyCustomInstance();
+            return;
+        }
+
+        var currentRig = PlayerGraphics.playerRig;
+        if (_previewPoolRig != null && _previewPoolRig != currentRig)
+        {
+            DestroyPreviewPool();
+        }
+
+        // Ultra-fast path (<0.2ms!): reuse already-built inactive instance on the customization turntable!
+        if (IsPreviewAvatar && TryActivateFromPreviewPool(_activeDescriptor.ModelId, currentRig))
+        {
+            return;
+        }
+
+        // Fast path: already cached in memory -> build from template
+        var cached = CustomKitManager.ModelLibrary.TryGetCachedTemplate(_activeDescriptor.ModelId);
+        if (cached != null && cached.TemplatePrefab != null)
+        {
+            InstantiateFromTemplate(cached);
+            return;
+        }
+
+        // Non-blocking async path for uncached GLBs: keep previous visual alive until ready (zero freeze, zero flicker!)
+        if (_activeDescriptor.Format == CustomModelFormat.Glb)
+        {
+            var expectedDesc = _activeDescriptor;
+            CustomKitManager.ModelLibrary.GetOrLoadTemplateAsync(expectedDesc, loaded =>
+            {
+                if (this == null || _loadGeneration != myGen || _activeDescriptor != expectedDesc) return;
+                if (PlayerGraphics == null || PlayerGraphics.playerRig == null) return;
+                if (loaded == null || loaded.TemplatePrefab == null) return;
+                InstantiateFromTemplate(loaded);
+            });
             return;
         }
 
         var template = CustomKitManager.ModelLibrary.GetOrLoadTemplate(_activeDescriptor);
         if (template == null || template.TemplatePrefab == null)
         {
+            DestroyCustomInstance();
+            return;
+        }
+
+        InstantiateFromTemplate(template);
+    }
+
+    private void InstantiateFromTemplate(ModelLibrary.LoadedModelTemplate template)
+    {
+        if (IsPreviewAvatar && _customInstance != null && !CustomKit.IsNullOrWhiteSpace(_activeInstanceModelId) &&
+            PlayerGraphics != null && _boundRig == PlayerGraphics.playerRig)
+        {
+            ParkActiveInstanceInPreviewPool();
+        }
+        else
+        {
+            DestroyCustomInstance();
+        }
+
+        if (_activeDescriptor == null || PlayerGraphics == null || PlayerGraphics.playerRig == null || template == null || template.TemplatePrefab == null)
+        {
             return;
         }
 
         var playerRig = PlayerGraphics.playerRig;
         _boundRig = playerRig;
+        _activeInstanceModelId = _activeDescriptor.ModelId;
 
         var config = _activeDescriptor.TransformConfig ?? ModelTransformConfig.Default();
         Transform attachParent = ResolveAttachParent(playerRig, config.AttachBone);
@@ -374,6 +473,112 @@ public class CustomModelController : MonoBehaviour
         OnModelChanged?.Invoke(this);
     }
 
+    private bool TryActivateFromPreviewPool(string modelId, PlayerRig currentRig)
+    {
+        if (CustomKit.IsNullOrWhiteSpace(modelId) || _previewPoolRig != currentRig) return false;
+
+        GameObject pooled;
+        if (!_previewPool.TryGetValue(modelId, out pooled) || pooled == null) return false;
+
+        _previewPool.Remove(modelId);
+        _previewPoolOrder.RemoveAll(id => string.Equals(id, modelId, StringComparison.OrdinalIgnoreCase));
+
+        if (_customInstance != null && _customInstance != pooled && !CustomKit.IsNullOrWhiteSpace(_activeInstanceModelId))
+        {
+            ParkActiveInstanceInPreviewPool();
+        }
+        else if (_customInstance != pooled)
+        {
+            DestroyCustomInstance();
+        }
+
+        _customInstance = pooled;
+        _boundRig = currentRig;
+        _activeInstanceModelId = modelId;
+        _customRenderers = _customInstance.GetComponentsInChildren<Renderer>(true);
+        _customAnimator = _customInstance.GetComponentInChildren<Animator>(true);
+        _hasSpeedParam = HasFloatParameter(_customAnimator, "Speed");
+        _customInstance.SetActive(true);
+
+        SuppressVanillaRenderers();
+        SyncVisibilityAndLayer();
+        OnModelChanged?.Invoke(this);
+        return true;
+    }
+
+    private void ParkActiveInstanceInPreviewPool()
+    {
+        if (_customInstance == null) return;
+
+        var id = _activeInstanceModelId;
+        var rig = _boundRig;
+        var inst = _customInstance;
+
+        var retargeter = inst.GetComponent<SkeletonRetargeter>();
+        if (retargeter != null) retargeter.RestoreEquipmentOffset();
+
+        inst.SetActive(false);
+        _customInstance = null;
+        _customRenderers = new Renderer[0];
+        _customAnimator = null;
+        _hasSpeedParam = false;
+        _activeInstanceModelId = null;
+
+        if (CustomKit.IsNullOrWhiteSpace(id) || rig == null)
+        {
+            Destroy(inst);
+            return;
+        }
+
+        if (_previewPoolRig != null && _previewPoolRig != rig)
+        {
+            DestroyPreviewPool();
+        }
+        _previewPoolRig = rig;
+
+        GameObject existing;
+        if (_previewPool.TryGetValue(id, out existing) && existing != null && existing != inst)
+        {
+            Destroy(existing);
+        }
+        _previewPool[id] = inst;
+        _previewPoolOrder.RemoveAll(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+        _previewPoolOrder.Add(id);
+
+        while (_previewPoolOrder.Count > MaxPreviewPoolSize)
+        {
+            var oldest = _previewPoolOrder[0];
+            _previewPoolOrder.RemoveAt(0);
+            if (_previewPool.TryGetValue(oldest, out var oldGo))
+            {
+                if (oldGo != null) Destroy(oldGo);
+                _previewPool.Remove(oldest);
+            }
+        }
+    }
+
+    private void EvictFromPreviewPool(string modelId)
+    {
+        if (CustomKit.IsNullOrWhiteSpace(modelId)) return;
+        if (_previewPool.TryGetValue(modelId, out var go))
+        {
+            if (go != null) Destroy(go);
+            _previewPool.Remove(modelId);
+        }
+        _previewPoolOrder.RemoveAll(x => string.Equals(x, modelId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void DestroyPreviewPool()
+    {
+        foreach (var kv in _previewPool)
+        {
+            if (kv.Value != null) Destroy(kv.Value);
+        }
+        _previewPool.Clear();
+        _previewPoolOrder.Clear();
+        _previewPoolRig = null;
+    }
+
     private void DestroyCustomInstance()
     {
         if (_customInstance != null)
@@ -390,6 +595,7 @@ public class CustomModelController : MonoBehaviour
         _customAnimator = null;
         _hasSpeedParam = false;
         _boundRig = null;
+        _activeInstanceModelId = null;
     }
 
     private void SuppressVanillaRenderers()

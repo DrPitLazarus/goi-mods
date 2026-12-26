@@ -219,6 +219,11 @@ public class UpdateChecker : MonoBehaviour
                 HandlePhysicsCommand(rest);
                 break;
 
+            case "face":
+            case "emote":
+                HandleFaceCommand(rest);
+                break;
+
             case "debugtool":
                 SkeletonRetargeter.DebugToolLogging = !SkeletonRetargeter.DebugToolLogging;
                 CustomKit.SendConsoleChatMessage($"[CustomKit] Tool alignment debug logging {(SkeletonRetargeter.DebugToolLogging ? "ON" : "OFF")}.");
@@ -257,6 +262,7 @@ public class UpdateChecker : MonoBehaviour
             "/customkit stool - Toggle wooden step-stool (off = spin wheel from bottom)\n" +
             "/customkit helm <stool|bottom|off> - Set short-character helm mode\n" +
             "/customkit physics [0.0-2.0] - Toggle hair/skirt physics or set intensity\n" +
+            "/customkit face <mood|blink|on|off> - Set facial expression (neutral/smile/happy/sad/angry/surprised/smug/sleepy)\n" +
             "/customkit folder - Open local Models/ folder\n" +
             "/customkit dumpbones - Log GoI PlayerRig bone names for rigging\n" +
             "/customkit debugtool - Toggle tool/effect position debug logging\n" +
@@ -411,6 +417,61 @@ public class UpdateChecker : MonoBehaviour
         }
 
         CustomKit.SendConsoleChatMessage("[CustomKit] Usage: /customkit physics (toggle) or /customkit physics <0.0-2.0>");
+    }
+
+    private static void HandleFaceCommand(string arg)
+    {
+        if (CustomKit.EnableFacialExpressions == null || CustomKit.DefaultExpression == null) return;
+
+        var token = (arg ?? string.Empty).Trim().ToLowerInvariant();
+        if (CustomKit.IsNullOrWhiteSpace(token))
+        {
+            CustomKit.SendConsoleChatMessage(
+                $"[CustomKit] Facial expressions: {(CustomKit.EnableFacialExpressions.Value ? "ON" : "OFF")} | " +
+                $"Auto-blink: {(CustomKit.EnableAutoBlink?.Value == true ? "ON" : "OFF")} | " +
+                $"Current: {CustomKit.DefaultExpression.Value}\n" +
+                $"Presets: {FacialExpressionController.GetPresetListText()} (or 'blink', 'on', 'off')");
+            return;
+        }
+
+        if (token == "off" || token == "disable")
+        {
+            CustomKit.EnableFacialExpressions.Value = false;
+            FacialExpressionController.NotifySettingsChanged();
+            CustomKit.SendConsoleChatMessage("[CustomKit] Facial expressions DISABLED.");
+            return;
+        }
+
+        if (token == "on" || token == "enable")
+        {
+            CustomKit.EnableFacialExpressions.Value = true;
+            FacialExpressionController.NotifySettingsChanged();
+            CustomKit.SendConsoleChatMessage($"[CustomKit] Facial expressions ENABLED (preset={CustomKit.DefaultExpression.Value}).");
+            return;
+        }
+
+        if (token == "blink")
+        {
+            if (CustomKit.EnableAutoBlink != null)
+            {
+                CustomKit.EnableAutoBlink.Value = !CustomKit.EnableAutoBlink.Value;
+                FacialExpressionController.NotifySettingsChanged();
+                CustomKit.SendConsoleChatMessage($"[CustomKit] Facial auto-blink {(CustomKit.EnableAutoBlink.Value ? "ENABLED" : "DISABLED")}.");
+            }
+            return;
+        }
+
+        if (FacialExpressionController.TryParsePreset(token, out var preset))
+        {
+            CustomKit.EnableFacialExpressions.Value = true;
+            CustomKit.DefaultExpression.Value = preset.ToString().ToLowerInvariant();
+            FacialExpressionController.NotifySettingsChanged();
+            CustomKit.SendConsoleChatMessage($"[CustomKit] Facial expression set to '{CustomKit.DefaultExpression.Value}'.");
+            return;
+        }
+
+        CustomKit.SendConsoleChatMessage(
+            $"[CustomKit] Unknown expression '{token}'. Available: {FacialExpressionController.GetPresetListText()}, blink, on, off");
     }
 
     private static void HandleDumpBonesCommand()

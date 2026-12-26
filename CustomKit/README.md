@@ -92,6 +92,7 @@ Tip: Set `"autoScale": true` to automatically scale any OBJ model to human heigh
 - `/customkit stool` — Toggle wooden step-stool for short characters (off = spin wheel from bottom)
 - `/customkit helm <stool|bottom|off>` — Set short-character helm mode
 - `/customkit physics [0.0-2.0]` — Toggle hair/skirt spring physics or set intensity
+- `/customkit face <mood|blink|on|off>` — Set facial expression (`neutral`, `smile`, `happy`, `sad`, `angry`, `surprised`, `smug`, `sleepy`) or toggle auto-blink
 - `/customkit folder` — Open the local `Models/` folder
 - `/customkit dumpbones` — Dump GoI's `PlayerRig` skeleton bone names to the log
 - `/customkit status` — Show version, equipped model, and sync status
@@ -111,6 +112,7 @@ Settings are generated in `BepInEx/config/CustomKit.cfg` on first run:
 - `ModelBrightness` / `ModelShading` — GLB/OBJ lighting and shading mode (`Auto`, `Diffuse`, `Unlit`)
 - `HelmStepStool` / `HelmBottomWheel` — Step-stool or bottom-of-wheel steering for shorter characters
 - `EnableSpringPhysics` / `PhysicsIntensity` — Spring-bone physics for hair, skirts, dresses, ribbons, tails, and ears
+- `EnableFacialExpressions` / `EnableAutoBlink` / `DefaultExpression` — Facial expressions and organic blinking (also selectable in the Custom Model tab UI)
 
 ## Install Instructions
 

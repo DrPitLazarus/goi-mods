@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -21,10 +22,14 @@ public class ModelLibrary : MonoBehaviour
     private static readonly string[] AssetBundleExtensions = { ".assetbundle", ".unity3d", ".bundle" };
     private static readonly string[] PackageExtensions = { ".ckobj", ".zip" };
 
+    private const int MaxCachedTemplates = 12;
+
     private readonly Dictionary<string, CustomModelDescriptor> _descriptorsById = new Dictionary<string, CustomModelDescriptor>(StringComparer.OrdinalIgnoreCase);
     private readonly List<CustomModelDescriptor> _localModels = new List<CustomModelDescriptor>();
     private readonly List<CustomModelDescriptor> _catalogModels = new List<CustomModelDescriptor>();
     private readonly Dictionary<string, LoadedModelTemplate> _loadedTemplates = new Dictionary<string, LoadedModelTemplate>(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _templateLru = new List<string>();
+    private readonly Dictionary<string, List<Action<LoadedModelTemplate>>> _inFlightLoads = new Dictionary<string, List<Action<LoadedModelTemplate>>>(StringComparer.OrdinalIgnoreCase);
 
     private Transform _templateContainer;
 
@@ -304,6 +309,146 @@ public class ModelLibrary : MonoBehaviour
         return null;
     }
 
+    public LoadedModelTemplate TryGetCachedTemplate(string modelId)
+    {
+        if (CustomKit.IsNullOrWhiteSpace(modelId)) return null;
+        LoadedModelTemplate existing;
+        if (_loadedTemplates.TryGetValue(modelId, out existing) && existing.TemplatePrefab != null)
+        {
+            TouchTemplateLru(modelId);
+            return existing;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Asynchronously loads (or returns immediately from LRU memory cache) a model template without freezing the main thread.
+    /// Deduplicates concurrent requests for the same modelId.
+    /// </summary>
+    public void GetOrLoadTemplateAsync(CustomModelDescriptor descriptor, Action<LoadedModelTemplate> onComplete)
+    {
+        if (descriptor == null || CustomKit.IsNullOrWhiteSpace(descriptor.ModelId))
+        {
+            onComplete?.Invoke(null);
+            return;
+        }
+
+        var cached = TryGetCachedTemplate(descriptor.ModelId);
+        if (cached != null)
+        {
+            onComplete?.Invoke(cached);
+            return;
+        }
+
+        if (CustomKit.IsNullOrWhiteSpace(descriptor.LocalPath))
+        {
+            var diskPath = FindCachedFileForModel(descriptor.Sha256 ?? descriptor.ModelId, descriptor.Format);
+            if (diskPath != null)
+            {
+                descriptor.LocalPath = diskPath;
+            }
+            else
+            {
+                onComplete?.Invoke(null);
+                return;
+            }
+        }
+
+        if (descriptor.Format != CustomModelFormat.Glb)
+        {
+            onComplete?.Invoke(GetOrLoadTemplate(descriptor));
+            return;
+        }
+
+        List<Action<LoadedModelTemplate>> callbacks;
+        if (_inFlightLoads.TryGetValue(descriptor.ModelId, out callbacks))
+        {
+            if (onComplete != null) callbacks.Add(onComplete);
+            return;
+        }
+
+        callbacks = new List<Action<LoadedModelTemplate>>();
+        if (onComplete != null) callbacks.Add(onComplete);
+        _inFlightLoads[descriptor.ModelId] = callbacks;
+
+        StartCoroutine(LoadGlbTemplateAsyncCoroutine(descriptor));
+    }
+
+    private IEnumerator LoadGlbTemplateAsyncCoroutine(CustomModelDescriptor descriptor)
+    {
+        GameObject builtPrefab = null;
+        yield return StartCoroutine(GlbLoader.LoadGlbToTemplateAsync(
+            descriptor.LocalPath,
+            descriptor.TransformConfig,
+            $"Template_{descriptor.DisplayName}",
+            go => builtPrefab = go));
+
+        LoadedModelTemplate loaded = null;
+        if (builtPrefab != null)
+        {
+            loaded = new LoadedModelTemplate
+            {
+                Descriptor = descriptor,
+                TemplatePrefab = builtPrefab,
+                BackingBundle = null
+            };
+            StoreCachedTemplate(descriptor.ModelId, loaded);
+        }
+
+        List<Action<LoadedModelTemplate>> callbacks;
+        if (_inFlightLoads.TryGetValue(descriptor.ModelId, out callbacks))
+        {
+            _inFlightLoads.Remove(descriptor.ModelId);
+            for (int i = 0; i < callbacks.Count; i++)
+            {
+                try { callbacks[i]?.Invoke(loaded); }
+                catch (Exception ex) { CustomKit.LogError($"Async model load callback error: {ex}"); }
+            }
+        }
+    }
+
+    private void StoreCachedTemplate(string modelId, LoadedModelTemplate loaded)
+    {
+        if (loaded == null || loaded.TemplatePrefab == null || CustomKit.IsNullOrWhiteSpace(modelId)) return;
+
+        loaded.TemplatePrefab.SetActive(false);
+        if (_templateContainer != null)
+        {
+            loaded.TemplatePrefab.transform.SetParent(_templateContainer, false);
+        }
+        _loadedTemplates[modelId] = loaded;
+        TouchTemplateLru(modelId);
+        EnforceCacheLimit(modelId);
+    }
+
+    private void TouchTemplateLru(string modelId)
+    {
+        for (int i = _templateLru.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_templateLru[i], modelId, StringComparison.OrdinalIgnoreCase))
+            {
+                _templateLru.RemoveAt(i);
+            }
+        }
+        _templateLru.Add(modelId);
+    }
+
+    private void EnforceCacheLimit(string protectModelId)
+    {
+        var activeLocalId = CustomKitManager.SyncService?.LocalEquippedModelId;
+        for (int i = 0; i < _templateLru.Count && _loadedTemplates.Count > MaxCachedTemplates; )
+        {
+            var candidateId = _templateLru[i];
+            if (string.Equals(candidateId, protectModelId, StringComparison.OrdinalIgnoreCase) ||
+                (!CustomKit.IsNullOrWhiteSpace(activeLocalId) && string.Equals(candidateId, activeLocalId, StringComparison.OrdinalIgnoreCase)))
+            {
+                i++;
+                continue;
+            }
+            UnloadTemplate(candidateId);
+        }
+    }
+
     /// <summary>
     /// Synchronously loads (or retrieves from memory cache) the template GameObject for a locally available model.
     /// </summary>
@@ -314,8 +459,8 @@ public class ModelLibrary : MonoBehaviour
             return null;
         }
 
-        LoadedModelTemplate existing;
-        if (_loadedTemplates.TryGetValue(descriptor.ModelId, out existing) && existing.TemplatePrefab != null)
+        var existing = TryGetCachedTemplate(descriptor.ModelId);
+        if (existing != null)
         {
             return existing;
         }
@@ -362,12 +507,7 @@ public class ModelLibrary : MonoBehaviour
 
         if (loaded != null && loaded.TemplatePrefab != null)
         {
-            loaded.TemplatePrefab.SetActive(false);
-            if (_templateContainer != null)
-            {
-                loaded.TemplatePrefab.transform.SetParent(_templateContainer, false);
-            }
-            _loadedTemplates[descriptor.ModelId] = loaded;
+            StoreCachedTemplate(descriptor.ModelId, loaded);
         }
 
         return loaded;
@@ -515,15 +655,68 @@ public class ModelLibrary : MonoBehaviour
         };
     }
 
+    private static void DestroyTemplateAssets(GameObject templatePrefab, bool isBundleBacked)
+    {
+        if (templatePrefab == null) return;
+
+        // Explicitly destroy runtime-allocated Mesh/Material/Texture assets (OBJ/GLB) so memory frees immediately
+        // WITHOUT calling slow Resources.UnloadUnusedAssets() which causes 300-500ms engine freezes!
+        if (!isBundleBacked)
+        {
+            var destroyedMeshes = new HashSet<Mesh>();
+            var destroyedMats = new HashSet<Material>();
+            var destroyedTex = new HashSet<Texture>();
+
+            foreach (var smr in templatePrefab.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (smr.sharedMesh != null && destroyedMeshes.Add(smr.sharedMesh)) Destroy(smr.sharedMesh);
+                CollectAndDestroyMaterials(smr.sharedMaterials, destroyedMats, destroyedTex);
+            }
+            foreach (var mf in templatePrefab.GetComponentsInChildren<MeshFilter>(true))
+            {
+                if (mf.sharedMesh != null && destroyedMeshes.Add(mf.sharedMesh)) Destroy(mf.sharedMesh);
+            }
+            foreach (var mr in templatePrefab.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                CollectAndDestroyMaterials(mr.sharedMaterials, destroyedMats, destroyedTex);
+            }
+        }
+
+        Destroy(templatePrefab);
+    }
+
+    private static void CollectAndDestroyMaterials(Material[] mats, HashSet<Material> destroyedMats, HashSet<Texture> destroyedTex)
+    {
+        if (mats == null) return;
+        for (int i = 0; i < mats.Length; i++)
+        {
+            var mat = mats[i];
+            if (mat == null || !destroyedMats.Add(mat)) continue;
+            if (mat.mainTexture != null && destroyedTex.Add(mat.mainTexture)) Destroy(mat.mainTexture);
+            if (mat.HasProperty("_BumpMap"))
+            {
+                var bump = mat.GetTexture("_BumpMap");
+                if (bump != null && destroyedTex.Add(bump)) Destroy(bump);
+            }
+            if (mat.HasProperty("_EmissionMap"))
+            {
+                var em = mat.GetTexture("_EmissionMap");
+                if (em != null && destroyedTex.Add(em)) Destroy(em);
+            }
+            Destroy(mat);
+        }
+    }
+
     public void UnloadTemplate(string modelId)
     {
         if (CustomKit.IsNullOrWhiteSpace(modelId)) return;
+        CustomModelController.ClearPreviewPoolForModel(modelId);
         LoadedModelTemplate loaded;
         if (_loadedTemplates.TryGetValue(modelId, out loaded))
         {
             if (loaded.TemplatePrefab != null)
             {
-                Destroy(loaded.TemplatePrefab);
+                DestroyTemplateAssets(loaded.TemplatePrefab, loaded.BackingBundle != null);
             }
             if (loaded.BackingBundle != null)
             {
@@ -531,15 +724,23 @@ public class ModelLibrary : MonoBehaviour
             }
             _loadedTemplates.Remove(modelId);
         }
+        for (int i = _templateLru.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_templateLru[i], modelId, StringComparison.OrdinalIgnoreCase))
+            {
+                _templateLru.RemoveAt(i);
+            }
+        }
     }
 
     public void UnloadAllTemplates()
     {
+        CustomModelController.ClearAllPreviewPools();
         foreach (var kv in _loadedTemplates)
         {
             if (kv.Value.TemplatePrefab != null)
             {
-                Destroy(kv.Value.TemplatePrefab);
+                DestroyTemplateAssets(kv.Value.TemplatePrefab, kv.Value.BackingBundle != null);
             }
             if (kv.Value.BackingBundle != null)
             {
@@ -547,6 +748,7 @@ public class ModelLibrary : MonoBehaviour
             }
         }
         _loadedTemplates.Clear();
+        _templateLru.Clear();
     }
 
     public static CustomModelFormat DetectFormatFromExtension(string ext)

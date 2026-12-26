@@ -33,6 +33,9 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<bool> HelmBottomWheel { get; private set; }
     public static ConfigEntry<bool> EnableSpringPhysics { get; private set; }
     public static ConfigEntry<float> PhysicsIntensity { get; private set; }
+    public static ConfigEntry<bool> EnableFacialExpressions { get; private set; }
+    public static ConfigEntry<bool> EnableAutoBlink { get; private set; }
+    public static ConfigEntry<string> DefaultExpression { get; private set; }
     public static ConfigEntry<int> MaxDownloadSizeMB { get; private set; }
     public static ConfigEntry<float> SyncIntervalSeconds { get; private set; }
     public static ConfigEntry<string> LastEquippedModelId { get; private set; }
@@ -174,6 +177,24 @@ public class CustomKit : BaseUnityPlugin
             1.0f,
             "Multiplier (0.0 - 2.0) controlling how lively spring-bone hair/skirt physics feel.");
 
+        EnableFacialExpressions = Config.Bind(
+            "Rendering",
+            "EnableFacialExpressions",
+            true,
+            "Enable facial expressions and natural blinking on custom models.");
+
+        EnableAutoBlink = Config.Bind(
+            "Rendering",
+            "EnableAutoBlink",
+            true,
+            "Enable natural periodic blinking on custom models with eyelid rigs or blink blendshapes.");
+
+        DefaultExpression = Config.Bind(
+            "Rendering",
+            "DefaultExpression",
+            "neutral",
+            "Default facial expression preset: neutral, smile, happy, sad, angry, surprised, smug, or sleepy.");
+
         LastEquippedModelId = Config.Bind(
             "State",
             "LastEquippedModelId",
@@ -184,30 +205,24 @@ public class CustomKit : BaseUnityPlugin
     public static void Log(string message)
     {
         var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss");
-        var stackTrace = new StackTrace();
-        var frame = stackTrace.GetFrame(1);
-        var method = frame?.GetMethod();
-        var classFullName = method?.DeclaringType?.FullName ?? nameof(CustomKit);
+        var frame = new StackFrame(1, false);
+        var classFullName = frame.GetMethod()?.DeclaringType?.FullName ?? nameof(CustomKit);
         UnityEngine.Debug.Log($"{timestamp} [INFO] {classFullName} - {message}");
     }
 
     public static void LogWarning(string message)
     {
         var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss");
-        var stackTrace = new StackTrace();
-        var frame = stackTrace.GetFrame(1);
-        var method = frame?.GetMethod();
-        var classFullName = method?.DeclaringType?.FullName ?? nameof(CustomKit);
+        var frame = new StackFrame(1, false);
+        var classFullName = frame.GetMethod()?.DeclaringType?.FullName ?? nameof(CustomKit);
         UnityEngine.Debug.LogWarning($"{timestamp} [WARN] {classFullName} - {message}");
     }
 
     public static void LogError(string message)
     {
         var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss");
-        var stackTrace = new StackTrace();
-        var frame = stackTrace.GetFrame(1);
-        var method = frame?.GetMethod();
-        var classFullName = method?.DeclaringType?.FullName ?? nameof(CustomKit);
+        var frame = new StackFrame(1, false);
+        var classFullName = frame.GetMethod()?.DeclaringType?.FullName ?? nameof(CustomKit);
         UnityEngine.Debug.LogError($"{timestamp} [ERROR] {classFullName} - {message}");
     }
 

@@ -1,8 +1,10 @@
 using LitJson;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 using UnityEngine;
 
 namespace CustomKit.Models;
@@ -45,6 +47,43 @@ public static class GlbLoader
         public string Type;
     }
 
+    private class RawImageInfo
+    {
+        public string Name;
+        public string MimeType;
+        public byte[] Bytes;
+    }
+
+    private class PreparsedMeshPart
+    {
+        public string Name;
+        public Vector3[] Positions;
+        public Vector3[] Normals;
+        public Vector2[] Uvs;
+        public BoneWeight[] BoneWeights;
+        public Matrix4x4[] BindPoses;
+        public int[] CompactJointNodeIndices; // Only the bones actually referenced by this mesh part!
+        public int[] Triangles;
+        public List<MorphTargetData> MorphTargets;
+    }
+
+    private class PreparsedPrimitive
+    {
+        public int NodeIndex;
+        public int SkinIndex;
+        public int MaterialIndex;
+        public string MeshName;
+        public int PrimIndex;
+        public List<PreparsedMeshPart> Parts;
+    }
+
+    private class PreparsedSkin
+    {
+        public int[] JointNodeIndices;
+        public int RootNodeIndex;
+        public Matrix4x4[] BindPoses;
+    }
+
     private class GlbContext
     {
         public JsonData Root;
@@ -52,6 +91,10 @@ public static class GlbLoader
         public string BaseDir;
         public List<BufferViewInfo> BufferViews = new List<BufferViewInfo>();
         public List<AccessorInfo> Accessors = new List<AccessorInfo>();
+        public List<RawImageInfo> RawImages = new List<RawImageInfo>();
+        public PreparsedSkin[] PreparsedSkins;
+        public List<PreparsedPrimitive> PreparsedPrimitives = new List<PreparsedPrimitive>();
+        public int[] MaterialBaseTexCoordsPreparsed;
         public Texture2D[] Textures;
         public Material[] Materials;
         public int[] MaterialBaseTexCoords;
@@ -59,18 +102,22 @@ public static class GlbLoader
         public GameObject[] Nodes;
     }
 
-    public static GameObject LoadGlbToTemplate(string glbFilePath, ModelTransformConfig config, string templateName)
+    /// <summary>
+    /// Pure-CPU GLB binary/JSON/image-bytes parser safe to execute on a background thread (touches zero UnityEngine APIs).
+    /// </summary>
+    private static GlbContext ParseGlbOffMainThread(string glbFilePath, out string errorMsg)
     {
+        errorMsg = null;
         if (CustomKit.IsNullOrWhiteSpace(glbFilePath) || !File.Exists(glbFilePath))
         {
-            CustomKit.LogError($"GLB file not found: {glbFilePath}");
+            errorMsg = $"GLB file not found: {glbFilePath}";
             return null;
         }
 
         byte[] fileBytes = File.ReadAllBytes(glbFilePath);
         if (fileBytes.Length < 20)
         {
-            CustomKit.LogError($"GLB file too small: {glbFilePath}");
+            errorMsg = $"GLB file too small: {glbFilePath}";
             return null;
         }
 
@@ -86,12 +133,12 @@ public static class GlbLoader
 
             if (magic != GlbMagic)
             {
-                CustomKit.LogError($"Invalid GLB magic header in {glbFilePath}.");
+                errorMsg = $"Invalid GLB magic header in {glbFilePath}.";
                 return null;
             }
             if (version != 2)
             {
-                CustomKit.LogError($"Unsupported glTF version {version} in {glbFilePath} (expected glTF 2.0).");
+                errorMsg = $"Unsupported glTF version {version} in {glbFilePath} (expected glTF 2.0).";
                 return null;
             }
 
@@ -119,7 +166,7 @@ public static class GlbLoader
 
         if (CustomKit.IsNullOrWhiteSpace(jsonText))
         {
-            CustomKit.LogError($"GLB missing JSON chunk: {glbFilePath}");
+            errorMsg = $"GLB missing JSON chunk: {glbFilePath}";
             return null;
         }
 
@@ -137,6 +184,23 @@ public static class GlbLoader
 
         ParseBufferViews(ctx);
         ParseAccessors(ctx);
+        ExtractRawImageBytes(ctx);
+        PreparseMaterialTexCoords(ctx);
+        PreparseSkinsAndPrimitives(ctx);
+        // Binary buffer is no longer needed once images, skins, and mesh arrays are decoded!
+        ctx.BinData = null;
+        return ctx;
+    }
+
+    public static GameObject LoadGlbToTemplate(string glbFilePath, ModelTransformConfig config, string templateName)
+    {
+        var ctx = ParseGlbOffMainThread(glbFilePath, out string err);
+        if (ctx == null)
+        {
+            if (!string.IsNullOrEmpty(err)) CustomKit.LogError(err);
+            return null;
+        }
+
         LoadImagesAndTextures(ctx);
         BuildMaterials(ctx);
 
@@ -149,9 +213,111 @@ public static class GlbLoader
         BuildNodeHierarchy(ctx, rootGo.transform);
         BuildMeshesAndSkins(ctx);
 
-        // Preserve original real-world model height by default:
-        // only auto-fix unit scale mistakes (e.g. cm 100x / mm 1000x / 0.01x exports) and ground feet at y=0,
-        // unless model.json explicitly sets "autoScale": true to force TargetHeight.
+        FinalizeTemplateBounds(rootGo, config);
+
+        CustomKit.Log($"Loaded GLB model '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} materials, {ctx.Textures.Length} textures).");
+        return rootGo;
+    }
+
+    /// <summary>
+    /// Asynchronous non-blocking GLB loader: parses file I/O + JSON + buffer views on a ThreadPool worker thread,
+    /// then spreads PNG decoding and Unity mesh creation across frames so switching models never freezes the game!
+    /// </summary>
+    public static IEnumerator LoadGlbToTemplateAsync(
+        string glbFilePath,
+        ModelTransformConfig config,
+        string templateName,
+        Action<GameObject> onComplete)
+    {
+        var swTotal = System.Diagnostics.Stopwatch.StartNew();
+        GlbContext ctx = null;
+        string workerErr = null;
+        bool workerDone = false;
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                ctx = ParseGlbOffMainThread(glbFilePath, out workerErr);
+            }
+            catch (Exception ex)
+            {
+                workerErr = $"Exception parsing GLB '{glbFilePath}': {ex}";
+                ctx = null;
+            }
+            finally
+            {
+                workerDone = true;
+            }
+        });
+
+        while (!workerDone)
+        {
+            yield return null;
+        }
+        long msWorker = swTotal.ElapsedMilliseconds;
+
+        if (ctx == null)
+        {
+            if (!string.IsNullOrEmpty(workerErr)) CustomKit.LogError(workerErr);
+            onComplete?.Invoke(null);
+            yield break;
+        }
+
+        // Decode 1 embedded PNG per frame using markNonReadable=true (cuts decode time & RAM in half, zero stutter!)
+        long tTexStart = swTotal.ElapsedMilliseconds;
+        var images = new List<Texture2D>(ctx.RawImages.Count);
+        for (int i = 0; i < ctx.RawImages.Count; i++)
+        {
+            images.Add(DecodeSingleTexture(ctx.RawImages[i], i));
+            yield return null;
+        }
+        ResolveGltfTextures(ctx, images);
+        long msTex = swTotal.ElapsedMilliseconds - tTexStart;
+
+        long tMatStart = swTotal.ElapsedMilliseconds;
+        BuildMaterials(ctx);
+        long msMat = swTotal.ElapsedMilliseconds - tMatStart;
+        yield return null;
+
+        var rootName = !CustomKit.IsNullOrWhiteSpace(templateName)
+            ? templateName
+            : Path.GetFileNameWithoutExtension(glbFilePath);
+        var rootGo = new GameObject(rootName);
+        rootGo.SetActive(false);
+
+        // Spread node GameObject creation across frames (~240 nodes/frame) so 700+ node skeletons never hitch
+        long tNodeStart = swTotal.ElapsedMilliseconds;
+        yield return BuildNodeHierarchyAsync(ctx, rootGo.transform);
+        long msNodes = swTotal.ElapsedMilliseconds - tNodeStart;
+
+        // Build Unity Mesh objects from already-decoded ThreadPool arrays (1 primitive per frame for silky frame times!)
+        long tMeshStart = swTotal.ElapsedMilliseconds;
+        for (int i = 0; i < ctx.PreparsedPrimitives.Count; i++)
+        {
+            AttachPreparsedPrimitive(ctx, ctx.PreparsedPrimitives[i]);
+            yield return null;
+        }
+        long msMeshes = swTotal.ElapsedMilliseconds - tMeshStart;
+
+        long tBoundsStart = swTotal.ElapsedMilliseconds;
+        FinalizeTemplateBounds(rootGo, config);
+        long msBounds = swTotal.ElapsedMilliseconds - tBoundsStart;
+
+        // Release raw image & pre-parsed arrays immediately for GC
+        ctx.RawImages.Clear();
+        ctx.PreparsedPrimitives.Clear();
+        ctx.BinData = null;
+
+        // Yield 1 frame before invoking onComplete so template finalization & first-instance spawn never share a frame
+        yield return null;
+
+        CustomKit.Log($"Loaded GLB async '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} mats, {ctx.Textures.Length} tex) [worker={msWorker}ms, tex={msTex}ms, mat={msMat}ms, nodes={msNodes}ms, mesh={msMeshes}ms, bounds={msBounds}ms].");
+        onComplete?.Invoke(rootGo);
+    }
+
+    private static void FinalizeTemplateBounds(GameObject rootGo, ModelTransformConfig config)
+    {
         bool forceTargetHeight = config != null && config.AutoScaleSpecified && config.AutoScale;
         bool allowUnitNormalization = config == null || !config.AutoScaleSpecified || config.AutoScale;
 
@@ -160,9 +326,6 @@ public static class GlbLoader
             var targetHeight = (config != null && config.TargetHeight > 0.05f) ? config.TargetHeight : 1.75f;
             NormalizeTemplateBounds(rootGo, targetHeight, forceTargetHeight);
         }
-
-        CustomKit.Log($"Loaded GLB model '{rootName}' ({ctx.Nodes.Length} nodes, {ctx.Materials.Length} materials, {ctx.Textures.Length} textures).");
-        return rootGo;
     }
 
     private static void ParseBufferViews(GlbContext ctx)
@@ -204,76 +367,81 @@ public static class GlbLoader
         }
     }
 
-    private static void LoadImagesAndTextures(GlbContext ctx)
+    private static void ExtractRawImageBytes(GlbContext ctx)
     {
-        var images = new List<Texture2D>();
-        if (ModelTransformConfig.HasKey(ctx.Root, "images") && ctx.Root["images"].IsArray)
+        if (!ModelTransformConfig.HasKey(ctx.Root, "images") || !ctx.Root["images"].IsArray) return;
+        var imgArr = ctx.Root["images"];
+        for (int i = 0; i < imgArr.Count; i++)
         {
-            var imgArr = ctx.Root["images"];
-            for (int i = 0; i < imgArr.Count; i++)
+            var img = imgArr[i];
+            byte[] imgBytes = null;
+            string imgName = ModelTransformConfig.ReadString(img, "name", $"glb_img_{i}");
+            string mimeType = ModelTransformConfig.ReadString(img, "mimeType", "unknown");
+
+            int bvIndex = ModelTransformConfig.ReadInt(img, "bufferView", -1);
+            if (bvIndex >= 0 && bvIndex < ctx.BufferViews.Count)
             {
-                var img = imgArr[i];
-                byte[] imgBytes = null;
-                string imgName = ModelTransformConfig.ReadString(img, "name", $"glb_img_{i}");
-
-                int bvIndex = ModelTransformConfig.ReadInt(img, "bufferView", -1);
-                if (bvIndex >= 0 && bvIndex < ctx.BufferViews.Count)
+                var bv = ctx.BufferViews[bvIndex];
+                if (bv.ByteOffset >= 0 && bv.ByteOffset + bv.ByteLength <= ctx.BinData.Length)
                 {
-                    var bv = ctx.BufferViews[bvIndex];
-                    if (bv.ByteOffset >= 0 && bv.ByteOffset + bv.ByteLength <= ctx.BinData.Length)
-                    {
-                        imgBytes = new byte[bv.ByteLength];
-                        Buffer.BlockCopy(ctx.BinData, bv.ByteOffset, imgBytes, 0, bv.ByteLength);
-                    }
+                    imgBytes = new byte[bv.ByteLength];
+                    Buffer.BlockCopy(ctx.BinData, bv.ByteOffset, imgBytes, 0, bv.ByteLength);
                 }
-                else
-                {
-                    var uri = ModelTransformConfig.ReadString(img, "uri", null);
-                    if (!CustomKit.IsNullOrWhiteSpace(uri))
-                    {
-                        if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            int comma = uri.IndexOf(',');
-                            if (comma >= 0)
-                            {
-                                try { imgBytes = Convert.FromBase64String(uri.Substring(comma + 1)); }
-                                catch { imgBytes = null; }
-                            }
-                        }
-                        else if (!CustomKit.IsNullOrWhiteSpace(ctx.BaseDir))
-                        {
-                            var filePath = Path.Combine(ctx.BaseDir, Uri.UnescapeDataString(uri));
-                            if (File.Exists(filePath)) imgBytes = File.ReadAllBytes(filePath);
-                        }
-                    }
-                }
-
-                Texture2D tex = null;
-                var mimeType = ModelTransformConfig.ReadString(img, "mimeType", "unknown");
-                if (imgBytes != null && imgBytes.Length > 0)
-                {
-                    tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
-                    if (tex.LoadImage(imgBytes))
-                    {
-                        tex.name = imgName;
-                        tex.Apply(true, false);
-                        CustomKit.Log($"GLB image[{i}] '{imgName}' loaded ({mimeType}, {imgBytes.Length} bytes, {tex.width}x{tex.height}).");
-                    }
-                    else
-                    {
-                        CustomKit.LogWarning($"GLB image[{i}] '{imgName}' failed Texture2D.LoadImage (mimeType={mimeType}, bytes={imgBytes.Length}). Note: Unity 5.5 supports PNG/JPEG only (not WebP).");
-                        UnityEngine.Object.Destroy(tex);
-                        tex = null;
-                    }
-                }
-                else
-                {
-                    CustomKit.LogWarning($"GLB image[{i}] '{imgName}' had no readable image bytes (bufferView={bvIndex}, mimeType={mimeType}).");
-                }
-                images.Add(tex);
             }
+            else
+            {
+                var uri = ModelTransformConfig.ReadString(img, "uri", null);
+                if (!CustomKit.IsNullOrWhiteSpace(uri))
+                {
+                    if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int comma = uri.IndexOf(',');
+                        if (comma >= 0)
+                        {
+                            try { imgBytes = Convert.FromBase64String(uri.Substring(comma + 1)); }
+                            catch { imgBytes = null; }
+                        }
+                    }
+                    else if (!CustomKit.IsNullOrWhiteSpace(ctx.BaseDir))
+                    {
+                        var filePath = Path.Combine(ctx.BaseDir, Uri.UnescapeDataString(uri));
+                        if (File.Exists(filePath)) imgBytes = File.ReadAllBytes(filePath);
+                    }
+                }
+            }
+
+            ctx.RawImages.Add(new RawImageInfo
+            {
+                Name = imgName,
+                MimeType = mimeType,
+                Bytes = imgBytes
+            });
+        }
+    }
+
+    private static Texture2D DecodeSingleTexture(RawImageInfo info, int index)
+    {
+        if (info == null || info.Bytes == null || info.Bytes.Length == 0)
+        {
+            CustomKit.LogWarning($"GLB image[{index}] '{info?.Name}' had no readable image bytes (mimeType={info?.MimeType}).");
+            return null;
         }
 
+        // markNonReadable: true avoids keeping a duplicate CPU copy AND skips redundant second Apply() GPU upload!
+        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
+        if (tex.LoadImage(info.Bytes, true))
+        {
+            tex.name = info.Name;
+            return tex;
+        }
+
+        CustomKit.LogWarning($"GLB image[{index}] '{info.Name}' failed Texture2D.LoadImage (mimeType={info.MimeType}, bytes={info.Bytes.Length}). Note: Unity 5.5 supports PNG/JPEG only (not WebP).");
+        UnityEngine.Object.Destroy(tex);
+        return null;
+    }
+
+    private static void ResolveGltfTextures(GlbContext ctx, List<Texture2D> images)
+    {
         if (ModelTransformConfig.HasKey(ctx.Root, "textures") && ctx.Root["textures"].IsArray)
         {
             var texArr = ctx.Root["textures"];
@@ -301,19 +469,41 @@ public static class GlbLoader
         }
     }
 
+    private static void LoadImagesAndTextures(GlbContext ctx)
+    {
+        var images = new List<Texture2D>(ctx.RawImages.Count);
+        for (int i = 0; i < ctx.RawImages.Count; i++)
+        {
+            images.Add(DecodeSingleTexture(ctx.RawImages[i], i));
+        }
+        ResolveGltfTextures(ctx, images);
+    }
+
+    private static readonly Dictionary<string, Shader> ShaderCache = new Dictionary<string, Shader>(StringComparer.OrdinalIgnoreCase);
+
+    private static Shader FindCachedShader(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return null;
+        Shader cached;
+        if (ShaderCache.TryGetValue(name, out cached)) return cached;
+        cached = Shader.Find(name);
+        ShaderCache[name] = cached;
+        return cached;
+    }
+
     private static Shader FindUnlitShader(string alphaMode)
     {
         Shader shader = null;
         if (string.Equals(alphaMode, "MASK", StringComparison.OrdinalIgnoreCase))
         {
-            shader = Shader.Find("Unlit/Transparent Cutout");
+            shader = FindCachedShader("Unlit/Transparent Cutout");
         }
         else if (string.Equals(alphaMode, "BLEND", StringComparison.OrdinalIgnoreCase))
         {
-            shader = Shader.Find("Unlit/Transparent");
+            shader = FindCachedShader("Unlit/Transparent");
         }
 
-        if (shader == null) shader = Shader.Find("Unlit/Texture");
+        if (shader == null) shader = FindCachedShader("Unlit/Texture");
         if (shader == null) shader = FindDiffuseShader(alphaMode, false);
         return shader;
     }
@@ -324,32 +514,37 @@ public static class GlbLoader
         Shader shader = null;
         if (string.Equals(alphaMode, "MASK", StringComparison.OrdinalIgnoreCase))
         {
-            shader = Shader.Find("Legacy Shaders/Transparent/Cutout/Diffuse");
-            if (shader == null) shader = Shader.Find("Transparent/Cutout/Diffuse");
+            shader = FindCachedShader("Legacy Shaders/Transparent/Cutout/Diffuse");
+            if (shader == null) shader = FindCachedShader("Transparent/Cutout/Diffuse");
         }
         else if (string.Equals(alphaMode, "BLEND", StringComparison.OrdinalIgnoreCase))
         {
-            shader = Shader.Find("Legacy Shaders/Transparent/Diffuse");
-            if (shader == null) shader = Shader.Find("Transparent/Diffuse");
+            shader = FindCachedShader("Legacy Shaders/Transparent/Diffuse");
+            if (shader == null) shader = FindCachedShader("Transparent/Diffuse");
         }
         else if (hasBump)
         {
-            shader = Shader.Find("Legacy Shaders/Bumped Diffuse");
-            if (shader == null) shader = Shader.Find("Bumped Diffuse");
+            shader = FindCachedShader("Legacy Shaders/Bumped Diffuse");
+            if (shader == null) shader = FindCachedShader("Bumped Diffuse");
         }
 
-        if (shader == null) shader = Shader.Find("Legacy Shaders/Diffuse");
-        if (shader == null) shader = Shader.Find("Diffuse");
-        if (shader == null) shader = Shader.Find("Mobile/Diffuse");
-        if (shader == null) shader = Shader.Find("Standard");
-        if (shader == null) shader = Shader.Find("Unlit/Texture");
+        if (shader == null) shader = FindCachedShader("Legacy Shaders/Diffuse");
+        if (shader == null) shader = FindCachedShader("Diffuse");
+        if (shader == null) shader = FindCachedShader("Mobile/Diffuse");
+        if (shader == null) shader = FindCachedShader("Standard");
+        if (shader == null) shader = FindCachedShader("Unlit/Texture");
         return shader;
     }
 
     private static void BuildMaterials(GlbContext ctx)
     {
         var defaultShader = FindDiffuseShader("OPAQUE", false);
-        var externalTextures = ObjLoader.CollectAllTexturesInDirectory(ctx.BaseDir);
+        // Only scan external sidecar textures lazily (and NEVER recursively scan the top-level Models/ folder!)
+        List<string> externalTextures = null;
+        bool allowExternalScan = !CustomKit.IsNullOrWhiteSpace(ctx.BaseDir) &&
+                                 !string.Equals(Path.GetFullPath(ctx.BaseDir).TrimEnd('\\', '/'),
+                                                Path.GetFullPath(CustomKit.ModelsDirectory ?? string.Empty).TrimEnd('\\', '/'),
+                                                StringComparison.OrdinalIgnoreCase);
 
         ctx.DefaultMaterial = new Material(defaultShader)
         {
@@ -461,13 +656,20 @@ public static class GlbLoader
                 emissiveTex = null;
             }
 
-            // Fallback: if GLB material had no embedded texture, try matching from sidecar texture/ folder
-            if (baseTex == null && externalTextures.Count > 0)
+            // Fallback: if GLB material had no embedded texture, lazily scan sidecar texture/ folder (only inside dedicated model subfolder)
+            if (baseTex == null && allowExternalScan)
             {
-                var matchedExt = ObjLoader.TryMatchDiffuseTextureForMaterial(matName, externalTextures);
-                if (matchedExt != null)
+                if (externalTextures == null)
                 {
-                    baseTex = ObjLoader.LoadTextureFromFile(matchedExt);
+                    externalTextures = ObjLoader.CollectAllTexturesInDirectory(ctx.BaseDir);
+                }
+                if (externalTextures.Count > 0)
+                {
+                    var matchedExt = ObjLoader.TryMatchDiffuseTextureForMaterial(matName, externalTextures);
+                    if (matchedExt != null)
+                    {
+                        baseTex = ObjLoader.LoadTextureFromFile(matchedExt);
+                    }
                 }
             }
 
@@ -510,7 +712,7 @@ public static class GlbLoader
             }
             else
             {
-                CustomKit.LogWarning($"GLB material '{matName}' using shader '{shader?.name}' with NO texture (externalTexCount={externalTextures.Count}, rawJson={m.ToJson()}).");
+                CustomKit.LogWarning($"GLB material '{matName}' using shader '{shader?.name}' with NO texture (externalTexCount={externalTextures?.Count ?? 0}).");
             }
 
             if (normalTex != null && mat.HasProperty("_BumpMap"))
@@ -652,6 +854,90 @@ public static class GlbLoader
         }
 
         // 4. Apply local TRS (converted from right-handed glTF to left-handed Unity)
+        ApplyNodeLocalTransforms(ctx, nodesArr);
+    }
+
+    private static IEnumerator BuildNodeHierarchyAsync(GlbContext ctx, Transform rootTransform)
+    {
+        if (!ModelTransformConfig.HasKey(ctx.Root, "nodes") || !ctx.Root["nodes"].IsArray)
+        {
+            ctx.Nodes = new GameObject[0];
+            yield break;
+        }
+
+        var nodesArr = ctx.Root["nodes"];
+        ctx.Nodes = new GameObject[nodesArr.Count];
+        var hasParent = new bool[nodesArr.Count];
+
+        // 1. Create GameObjects in chunks (~240/frame) so 700+ node armatures never hitch a single frame
+        for (int i = 0; i < nodesArr.Count; i++)
+        {
+            var name = ModelTransformConfig.ReadString(nodesArr[i], "name", $"node_{i}");
+            ctx.Nodes[i] = new GameObject(name);
+            if (i > 0 && (i % 240) == 0) yield return null;
+        }
+        yield return null;
+
+        // 2. Wire parent-child hierarchy
+        for (int i = 0; i < nodesArr.Count; i++)
+        {
+            var n = nodesArr[i];
+            if (ModelTransformConfig.HasKey(n, "children") && n["children"].IsArray)
+            {
+                var children = n["children"];
+                for (int c = 0; c < children.Count; c++)
+                {
+                    int childIdx = (int)children[c];
+                    if (childIdx >= 0 && childIdx < ctx.Nodes.Length)
+                    {
+                        ctx.Nodes[childIdx].transform.SetParent(ctx.Nodes[i].transform, false);
+                        hasParent[childIdx] = true;
+                    }
+                }
+            }
+        }
+
+        // 3. Attach scene roots (or all unparented nodes) to rootTransform
+        var attachedRoot = new HashSet<int>();
+        if (ModelTransformConfig.HasKey(ctx.Root, "scenes") && ctx.Root["scenes"].IsArray)
+        {
+            int sceneIdx = ModelTransformConfig.ReadInt(ctx.Root, "scene", 0);
+            var scenes = ctx.Root["scenes"];
+            if (sceneIdx >= 0 && sceneIdx < scenes.Count)
+            {
+                var scene = scenes[sceneIdx];
+                if (ModelTransformConfig.HasKey(scene, "nodes") && scene["nodes"].IsArray)
+                {
+                    var sNodes = scene["nodes"];
+                    for (int i = 0; i < sNodes.Count; i++)
+                    {
+                        int nIdx = (int)sNodes[i];
+                        if (nIdx >= 0 && nIdx < ctx.Nodes.Length)
+                        {
+                            ctx.Nodes[nIdx].transform.SetParent(rootTransform, false);
+                            attachedRoot.Add(nIdx);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < ctx.Nodes.Length; i++)
+        {
+            if (!hasParent[i] && !attachedRoot.Contains(i))
+            {
+                ctx.Nodes[i].transform.SetParent(rootTransform, false);
+            }
+        }
+        yield return null;
+
+        // 4. Apply local TRS
+        ApplyNodeLocalTransforms(ctx, nodesArr);
+        yield return null;
+    }
+
+    private static void ApplyNodeLocalTransforms(GlbContext ctx, JsonData nodesArr)
+    {
         for (int i = 0; i < nodesArr.Count; i++)
         {
             var n = nodesArr[i];
@@ -699,16 +985,109 @@ public static class GlbLoader
         }
     }
 
-    private static void BuildMeshesAndSkins(GlbContext ctx)
+    /// <summary>
+    /// Thread-safe pre-parsing of material base texCoord indices so ThreadPool mesh decoding selects the right UV set.
+    /// </summary>
+    private static void PreparseMaterialTexCoords(GlbContext ctx)
     {
-        if (!ModelTransformConfig.HasKey(ctx.Root, "nodes") || !ModelTransformConfig.HasKey(ctx.Root, "meshes"))
+        if (!ModelTransformConfig.HasKey(ctx.Root, "materials") || !ctx.Root["materials"].IsArray)
         {
+            ctx.MaterialBaseTexCoordsPreparsed = new int[0];
             return;
         }
 
+        var matArr = ctx.Root["materials"];
+        ctx.MaterialBaseTexCoordsPreparsed = new int[matArr.Count];
+        for (int i = 0; i < matArr.Count; i++)
+        {
+            var m = matArr[i];
+            JsonData texInfo = null;
+            if (ModelTransformConfig.HasKey(m, "pbrMetallicRoughness") && m["pbrMetallicRoughness"].IsObject &&
+                ModelTransformConfig.HasKey(m["pbrMetallicRoughness"], "baseColorTexture") && m["pbrMetallicRoughness"]["baseColorTexture"].IsObject)
+            {
+                texInfo = m["pbrMetallicRoughness"]["baseColorTexture"];
+            }
+            else if (ModelTransformConfig.HasKey(m, "extensions") && m["extensions"].IsObject &&
+                     ModelTransformConfig.HasKey(m["extensions"], "KHR_materials_pbrSpecularGlossiness") &&
+                     m["extensions"]["KHR_materials_pbrSpecularGlossiness"].IsObject &&
+                     ModelTransformConfig.HasKey(m["extensions"]["KHR_materials_pbrSpecularGlossiness"], "diffuseTexture") &&
+                     m["extensions"]["KHR_materials_pbrSpecularGlossiness"]["diffuseTexture"].IsObject)
+            {
+                texInfo = m["extensions"]["KHR_materials_pbrSpecularGlossiness"]["diffuseTexture"];
+            }
+            else if (ModelTransformConfig.HasKey(m, "emissiveTexture") && m["emissiveTexture"].IsObject)
+            {
+                texInfo = m["emissiveTexture"];
+            }
+
+            if (texInfo != null)
+            {
+                int tc = ModelTransformConfig.ReadInt(texInfo, "texCoord", 0);
+                if (ModelTransformConfig.HasKey(texInfo, "extensions") && texInfo["extensions"].IsObject &&
+                    ModelTransformConfig.HasKey(texInfo["extensions"], "KHR_texture_transform") &&
+                    texInfo["extensions"]["KHR_texture_transform"].IsObject)
+                {
+                    tc = ModelTransformConfig.ReadInt(texInfo["extensions"]["KHR_texture_transform"], "texCoord", tc);
+                }
+                ctx.MaterialBaseTexCoordsPreparsed[i] = tc;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Thread-safe pre-parsing of ALL skins, vertices, normals, UVs, BoneWeights, triangles, and morph targets on ThreadPool!
+    /// </summary>
+    private static void PreparseSkinsAndPrimitives(GlbContext ctx)
+    {
+        // 1. Pre-parse skins (joint node indices + converted inverseBindMatrices)
+        if (ModelTransformConfig.HasKey(ctx.Root, "skins") && ctx.Root["skins"].IsArray)
+        {
+            var skinsArr = ctx.Root["skins"];
+            ctx.PreparsedSkins = new PreparsedSkin[skinsArr.Count];
+            for (int sIdx = 0; sIdx < skinsArr.Count; sIdx++)
+            {
+                var skinJson = skinsArr[sIdx];
+                if (!ModelTransformConfig.HasKey(skinJson, "joints") || !skinJson["joints"].IsArray) continue;
+                var joints = skinJson["joints"];
+                int count = joints.Count;
+                var jointIndices = new int[count];
+                for (int i = 0; i < count; i++) jointIndices[i] = (int)joints[i];
+
+                int skelIdx = ModelTransformConfig.ReadInt(skinJson, "skeleton", -1);
+                if (skelIdx < 0 && count > 0) skelIdx = jointIndices[0];
+
+                Matrix4x4[] bindPoses = new Matrix4x4[count];
+                int ibmIdx = ModelTransformConfig.ReadInt(skinJson, "inverseBindMatrices", -1);
+                if (ibmIdx >= 0 && ibmIdx < ctx.Accessors.Count)
+                {
+                    var rawMats = ReadAccessorMatrix4x4(ctx, ibmIdx);
+                    for (int i = 0; i < count; i++)
+                    {
+                        bindPoses[i] = (i < rawMats.Length) ? ConvertGltfMatrixToUnity(rawMats[i]) : Matrix4x4.identity;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < count; i++) bindPoses[i] = Matrix4x4.identity;
+                }
+
+                ctx.PreparsedSkins[sIdx] = new PreparsedSkin
+                {
+                    JointNodeIndices = jointIndices,
+                    RootNodeIndex = skelIdx,
+                    BindPoses = bindPoses
+                };
+            }
+        }
+        else
+        {
+            ctx.PreparsedSkins = new PreparsedSkin[0];
+        }
+
+        // 2. Pre-parse all mesh primitives into plain C# arrays (zero UnityEngine.Mesh calls!)
+        if (!ModelTransformConfig.HasKey(ctx.Root, "nodes") || !ModelTransformConfig.HasKey(ctx.Root, "meshes")) return;
         var nodesArr = ctx.Root["nodes"];
         var meshesArr = ctx.Root["meshes"];
-        var skinsArr = ModelTransformConfig.HasKey(ctx.Root, "skins") ? ctx.Root["skins"] : null;
 
         for (int nIdx = 0; nIdx < nodesArr.Count; nIdx++)
         {
@@ -717,59 +1096,497 @@ public static class GlbLoader
             if (meshIdx < 0 || meshIdx >= meshesArr.Count) continue;
 
             int skinIdx = ModelTransformConfig.ReadInt(nodeJson, "skin", -1);
-            Transform[] skinBones = null;
-            Matrix4x4[] skinBindPoses = null;
-            Transform skinRootBone = null;
-
-            if (skinIdx >= 0 && skinsArr != null && skinsArr.IsArray && skinIdx < skinsArr.Count)
-            {
-                ResolveSkin(ctx, skinsArr[skinIdx], out skinBones, out skinBindPoses, out skinRootBone);
-            }
+            Matrix4x4[] skinBindPoses = (skinIdx >= 0 && skinIdx < ctx.PreparsedSkins.Length && ctx.PreparsedSkins[skinIdx] != null)
+                ? ctx.PreparsedSkins[skinIdx].BindPoses
+                : null;
 
             var meshJson = meshesArr[meshIdx];
             if (!ModelTransformConfig.HasKey(meshJson, "primitives") || !meshJson["primitives"].IsArray) continue;
 
-            var meshName = ModelTransformConfig.ReadString(meshJson, "name", ctx.Nodes[nIdx].name);
+            var nodeName = ModelTransformConfig.ReadString(nodeJson, "name", $"node_{nIdx}");
+            var meshName = ModelTransformConfig.ReadString(meshJson, "name", nodeName);
             var prims = meshJson["primitives"];
+            var meshTargetNames = ReadMeshTargetNames(meshJson);
 
             for (int pIdx = 0; pIdx < prims.Count; pIdx++)
             {
                 var prim = prims[pIdx];
-                int mode = ModelTransformConfig.ReadInt(prim, "mode", 4); // 4 = TRIANGLES
-                if (mode != 4) continue;
+                if (ModelTransformConfig.ReadInt(prim, "mode", 4) != 4) continue;
 
                 int matIdx = ModelTransformConfig.ReadInt(prim, "material", -1);
-                var material = (matIdx >= 0 && matIdx < ctx.Materials.Length) ? ctx.Materials[matIdx] : ctx.DefaultMaterial;
-                int baseTexCoord = (matIdx >= 0 && ctx.MaterialBaseTexCoords != null && matIdx < ctx.MaterialBaseTexCoords.Length)
-                    ? ctx.MaterialBaseTexCoords[matIdx]
+                int baseTexCoord = (matIdx >= 0 && ctx.MaterialBaseTexCoordsPreparsed != null && matIdx < ctx.MaterialBaseTexCoordsPreparsed.Length)
+                    ? ctx.MaterialBaseTexCoordsPreparsed[matIdx]
                     : 0;
 
-                var builtMeshes = BuildPrimitiveMeshes(ctx, prim, $"{meshName}_p{pIdx}", skinBindPoses, baseTexCoord);
-                for (int mPart = 0; mPart < builtMeshes.Count; mPart++)
+                var parts = PreparsePrimitiveParts(ctx, prim, $"{meshName}_p{pIdx}", skinBindPoses, baseTexCoord, meshTargetNames);
+                if (parts.Count > 0)
                 {
-                    var unityMesh = builtMeshes[mPart];
-                    var holder = new GameObject($"{meshName}_p{pIdx}_{mPart}");
-                    holder.transform.SetParent(ctx.Nodes[nIdx].transform, false);
-
-                    if (skinBones != null && skinBones.Length > 0 && unityMesh.boneWeights != null && unityMesh.boneWeights.Length > 0)
+                    // Compact each mesh part's bone array to ONLY the joints with non-zero weights on that part!
+                    // Drops Uma Musume SMR bone references from ~8,000 down to ~300 -> 5x faster Instantiate() & skinning!
+                    if (skinIdx >= 0 && skinIdx < ctx.PreparsedSkins.Length && ctx.PreparsedSkins[skinIdx] != null)
                     {
-                        var smr = holder.AddComponent<SkinnedMeshRenderer>();
-                        smr.sharedMesh = unityMesh;
-                        smr.sharedMaterial = material;
-                        smr.bones = skinBones;
-                        smr.rootBone = skinRootBone != null ? skinRootBone : skinBones[0];
-                        smr.updateWhenOffscreen = true;
-                        smr.receiveShadows = false;
+                        var fullJoints = ctx.PreparsedSkins[skinIdx].JointNodeIndices;
+                        for (int pi = 0; pi < parts.Count; pi++)
+                        {
+                            CompactPartSkinBones(parts[pi], fullJoints);
+                        }
+                    }
+
+                    ctx.PreparsedPrimitives.Add(new PreparsedPrimitive
+                    {
+                        NodeIndex = nIdx,
+                        SkinIndex = skinIdx,
+                        MaterialIndex = matIdx,
+                        MeshName = meshName,
+                        PrimIndex = pIdx,
+                        Parts = parts
+                    });
+                }
+            }
+        }
+    }
+
+    private static List<PreparsedMeshPart> PreparsePrimitiveParts(
+        GlbContext ctx,
+        JsonData prim,
+        string meshName,
+        Matrix4x4[] skinBindPoses,
+        int baseTexCoord,
+        string[] meshTargetNames)
+    {
+        var result = new List<PreparsedMeshPart>();
+        if (!ModelTransformConfig.HasKey(prim, "attributes") || !prim["attributes"].IsObject) return result;
+        var attrs = prim["attributes"];
+
+        int posAcc = ModelTransformConfig.ReadInt(attrs, "POSITION", -1);
+        if (posAcc < 0) return result;
+
+        Vector3[] positions = ReadAccessorVec3(ctx, posAcc, flipX: true);
+        if (positions == null || positions.Length == 0) return result;
+
+        int normAcc = ModelTransformConfig.ReadInt(attrs, "NORMAL", -1);
+        Vector3[] normals = normAcc >= 0 ? ReadAccessorVec3(ctx, normAcc, flipX: true) : null;
+
+        int uvAcc = ModelTransformConfig.ReadInt(attrs, $"TEXCOORD_{baseTexCoord}", -1);
+        if (uvAcc < 0) uvAcc = ModelTransformConfig.ReadInt(attrs, "TEXCOORD_0", -1);
+        Vector2[] uvs = uvAcc >= 0 ? ReadAccessorVec2(ctx, uvAcc, flipV: true) : null;
+
+        int jointsAcc = ModelTransformConfig.ReadInt(attrs, "JOINTS_0", -1);
+        int weightsAcc = ModelTransformConfig.ReadInt(attrs, "WEIGHTS_0", -1);
+        BoneWeight[] boneWeights = null;
+        if (jointsAcc >= 0 && weightsAcc >= 0 && skinBindPoses != null && skinBindPoses.Length > 0)
+        {
+            int[] joints = ReadAccessorInt4(ctx, jointsAcc);
+            Vector4[] weights = ReadAccessorVec4(ctx, weightsAcc);
+            if (joints != null && weights != null && weights.Length == positions.Length)
+            {
+                boneWeights = new BoneWeight[positions.Length];
+                var bIdx = new int[4];
+                var bWgt = new float[4];
+
+                for (int i = 0; i < positions.Length; i++)
+                {
+                    var w = weights[i];
+                    bIdx[0] = ClampBoneIndex(joints[i * 4 + 0], skinBindPoses.Length);
+                    bIdx[1] = ClampBoneIndex(joints[i * 4 + 1], skinBindPoses.Length);
+                    bIdx[2] = ClampBoneIndex(joints[i * 4 + 2], skinBindPoses.Length);
+                    bIdx[3] = ClampBoneIndex(joints[i * 4 + 3], skinBindPoses.Length);
+                    bWgt[0] = w.x; bWgt[1] = w.y; bWgt[2] = w.z; bWgt[3] = w.w;
+
+                    for (int a = 0; a < 3; a++)
+                    {
+                        for (int b = a + 1; b < 4; b++)
+                        {
+                            if (bWgt[b] > bWgt[a])
+                            {
+                                float tw = bWgt[a]; bWgt[a] = bWgt[b]; bWgt[b] = tw;
+                                int ti = bIdx[a]; bIdx[a] = bIdx[b]; bIdx[b] = ti;
+                            }
+                        }
+                    }
+
+                    float sum = bWgt[0] + bWgt[1] + bWgt[2] + bWgt[3];
+                    if (sum > 0.00001f)
+                    {
+                        bWgt[0] /= sum; bWgt[1] /= sum; bWgt[2] /= sum; bWgt[3] /= sum;
                     }
                     else
                     {
-                        var mf = holder.AddComponent<MeshFilter>();
-                        mf.sharedMesh = unityMesh;
-                        var mr = holder.AddComponent<MeshRenderer>();
-                        mr.sharedMaterial = material;
+                        bWgt[0] = 1f; bWgt[1] = 0f; bWgt[2] = 0f; bWgt[3] = 0f;
                     }
+
+                    boneWeights[i] = new BoneWeight
+                    {
+                        boneIndex0 = bIdx[0], boneIndex1 = bIdx[1], boneIndex2 = bIdx[2], boneIndex3 = bIdx[3],
+                        weight0 = bWgt[0], weight1 = bWgt[1], weight2 = bWgt[2], weight3 = bWgt[3]
+                    };
                 }
             }
+        }
+
+        int indicesAcc = ModelTransformConfig.ReadInt(prim, "indices", -1);
+        int[] indices;
+        if (indicesAcc >= 0)
+        {
+            indices = ReadAccessorScalarsAsInt(ctx, indicesAcc);
+        }
+        else
+        {
+            indices = new int[positions.Length];
+            for (int i = 0; i < positions.Length; i++) indices[i] = i;
+        }
+        if (indices == null || indices.Length < 3) return result;
+
+        int triCount = indices.Length / 3;
+        var flippedIndices = new int[triCount * 3];
+        for (int t = 0; t < triCount; t++)
+        {
+            flippedIndices[t * 3 + 0] = indices[t * 3 + 0];
+            flippedIndices[t * 3 + 1] = indices[t * 3 + 2];
+            flippedIndices[t * 3 + 2] = indices[t * 3 + 1];
+        }
+
+        List<MorphTargetData> morphTargets = null;
+        if (ModelTransformConfig.HasKey(prim, "targets") && prim["targets"].IsArray && prim["targets"].Count > 0)
+        {
+            var targetsArr = prim["targets"];
+            morphTargets = new List<MorphTargetData>(targetsArr.Count);
+            for (int ti = 0; ti < targetsArr.Count; ti++)
+            {
+                var tObj = targetsArr[ti];
+                if (tObj == null || !tObj.IsObject) continue;
+                int dpAcc = ModelTransformConfig.ReadInt(tObj, "POSITION", -1);
+                if (dpAcc < 0) continue;
+                var deltaPos = ReadAccessorVec3(ctx, dpAcc, flipX: true);
+                if (deltaPos == null || deltaPos.Length != positions.Length) continue;
+
+                int dnAcc = ModelTransformConfig.ReadInt(tObj, "NORMAL", -1);
+                Vector3[] deltaNorm = dnAcc >= 0 ? ReadAccessorVec3(ctx, dnAcc, flipX: true) : null;
+                if (deltaNorm != null && deltaNorm.Length != positions.Length) deltaNorm = null;
+
+                string tName = (meshTargetNames != null && ti < meshTargetNames.Length && !CustomKit.IsNullOrWhiteSpace(meshTargetNames[ti]))
+                    ? meshTargetNames[ti]
+                    : $"Morph_{ti}";
+
+                morphTargets.Add(new MorphTargetData { Name = tName, DeltaPositions = deltaPos, DeltaNormals = deltaNorm });
+            }
+            if (morphTargets.Count == 0) morphTargets = null;
+        }
+
+        if (positions.Length <= MaxVerticesPerMesh)
+        {
+            result.Add(new PreparsedMeshPart
+            {
+                Name = meshName,
+                Positions = positions,
+                Normals = (normals != null && normals.Length == positions.Length) ? normals : null,
+                Uvs = (uvs != null && uvs.Length == positions.Length) ? uvs : null,
+                BoneWeights = boneWeights,
+                BindPoses = skinBindPoses,
+                Triangles = flippedIndices,
+                MorphTargets = morphTargets
+            });
+            return result;
+        }
+
+        // Split oversized meshes off the main thread as well!
+        var partPos = new List<Vector3>();
+        var partNorm = normals != null ? new List<Vector3>() : null;
+        var partUv = uvs != null ? new List<Vector2>() : null;
+        var partBw = boneWeights != null ? new List<BoneWeight>() : null;
+        var partOrig = morphTargets != null ? new List<int>() : null;
+        var partTris = new List<int>();
+        var remap = new Dictionary<int, int>();
+        int partNum = 0;
+
+        Action flushPart = () =>
+        {
+            if (partTris.Count == 0) return;
+            List<MorphTargetData> partMorphs = null;
+            if (morphTargets != null && partOrig != null)
+            {
+                int vc = partOrig.Count;
+                partMorphs = new List<MorphTargetData>(morphTargets.Count);
+                for (int ti = 0; ti < morphTargets.Count; ti++)
+                {
+                    var mt = morphTargets[ti];
+                    var dp = new Vector3[vc];
+                    Vector3[] dn = mt.DeltaNormals != null ? new Vector3[vc] : null;
+                    for (int vi = 0; vi < vc; vi++)
+                    {
+                        int oi = partOrig[vi];
+                        dp[vi] = mt.DeltaPositions[oi];
+                        if (dn != null) dn[vi] = mt.DeltaNormals[oi];
+                    }
+                    partMorphs.Add(new MorphTargetData { Name = mt.Name, DeltaPositions = dp, DeltaNormals = dn });
+                }
+            }
+
+            result.Add(new PreparsedMeshPart
+            {
+                Name = $"{meshName}_split{partNum++}",
+                Positions = partPos.ToArray(),
+                Normals = partNorm != null ? partNorm.ToArray() : null,
+                Uvs = partUv != null ? partUv.ToArray() : null,
+                BoneWeights = partBw != null ? partBw.ToArray() : null,
+                BindPoses = skinBindPoses,
+                Triangles = partTris.ToArray(),
+                MorphTargets = partMorphs
+            });
+
+            partPos.Clear();
+            partNorm?.Clear();
+            partUv?.Clear();
+            partBw?.Clear();
+            partOrig?.Clear();
+            partTris.Clear();
+            remap.Clear();
+        };
+
+        for (int t = 0; t < triCount; t++)
+        {
+            if (partPos.Count + 3 > MaxVerticesPerMesh) flushPart();
+            for (int c = 0; c < 3; c++)
+            {
+                int orig = flippedIndices[t * 3 + c];
+                int mapped;
+                if (!remap.TryGetValue(orig, out mapped))
+                {
+                    mapped = partPos.Count;
+                    remap[orig] = mapped;
+                    partPos.Add(positions[orig]);
+                    if (partNorm != null) partNorm.Add(normals[orig]);
+                    if (partUv != null) partUv.Add(uvs[orig]);
+                    if (partBw != null) partBw.Add(boneWeights[orig]);
+                    if (partOrig != null) partOrig.Add(orig);
+                }
+                partTris.Add(mapped);
+            }
+        }
+        flushPart();
+        return result;
+    }
+
+    private static void CompactPartSkinBones(PreparsedMeshPart part, int[] fullJointNodeIndices)
+    {
+        if (part == null || part.BoneWeights == null || part.BindPoses == null || fullJointNodeIndices == null) return;
+        int fullCount = Math.Min(part.BindPoses.Length, fullJointNodeIndices.Length);
+        if (fullCount == 0) return;
+
+        var remap = new int[fullCount];
+        for (int i = 0; i < fullCount; i++) remap[i] = -1;
+        var compactJoints = new List<int>(64);
+        var compactPoses = new List<Matrix4x4>(64);
+
+        Func<int, int> mapBone = orig =>
+        {
+            if (orig < 0 || orig >= fullCount) orig = 0;
+            int mapped = remap[orig];
+            if (mapped < 0)
+            {
+                mapped = compactJoints.Count;
+                remap[orig] = mapped;
+                compactJoints.Add(fullJointNodeIndices[orig]);
+                compactPoses.Add(part.BindPoses[orig]);
+            }
+            return mapped;
+        };
+
+        var bw = part.BoneWeights;
+        for (int i = 0; i < bw.Length; i++)
+        {
+            var w = bw[i];
+            if (w.weight0 > 0f) w.boneIndex0 = mapBone(w.boneIndex0); else w.boneIndex0 = 0;
+            if (w.weight1 > 0f) w.boneIndex1 = mapBone(w.boneIndex1); else w.boneIndex1 = 0;
+            if (w.weight2 > 0f) w.boneIndex2 = mapBone(w.boneIndex2); else w.boneIndex2 = 0;
+            if (w.weight3 > 0f) w.boneIndex3 = mapBone(w.boneIndex3); else w.boneIndex3 = 0;
+            bw[i] = w;
+        }
+
+        if (compactJoints.Count > 0)
+        {
+            part.CompactJointNodeIndices = compactJoints.ToArray();
+            part.BindPoses = compactPoses.ToArray();
+        }
+    }
+
+    private static void AttachPreparsedPrimitive(GlbContext ctx, PreparsedPrimitive prep)
+    {
+        if (prep == null || prep.Parts == null || prep.NodeIndex < 0 || prep.NodeIndex >= ctx.Nodes.Length) return;
+
+        Transform[] fullSkinBones = null;
+        Transform skinRootBone = null;
+        if (prep.SkinIndex >= 0 && ctx.PreparsedSkins != null && prep.SkinIndex < ctx.PreparsedSkins.Length && ctx.PreparsedSkins[prep.SkinIndex] != null)
+        {
+            var ps = ctx.PreparsedSkins[prep.SkinIndex];
+            if (ps.RootNodeIndex >= 0 && ps.RootNodeIndex < ctx.Nodes.Length)
+            {
+                skinRootBone = ctx.Nodes[ps.RootNodeIndex].transform;
+            }
+            else if (ps.JointNodeIndices.Length > 0 && ps.JointNodeIndices[0] >= 0 && ps.JointNodeIndices[0] < ctx.Nodes.Length)
+            {
+                skinRootBone = ctx.Nodes[ps.JointNodeIndices[0]].transform;
+            }
+        }
+
+        var material = (prep.MaterialIndex >= 0 && prep.MaterialIndex < ctx.Materials.Length)
+            ? ctx.Materials[prep.MaterialIndex]
+            : ctx.DefaultMaterial;
+
+        for (int mPart = 0; mPart < prep.Parts.Count; mPart++)
+        {
+            var part = prep.Parts[mPart];
+            var unityMesh = new Mesh { name = part.Name };
+            unityMesh.vertices = part.Positions;
+            if (part.Normals != null) unityMesh.normals = part.Normals;
+            if (part.Uvs != null) unityMesh.uv = part.Uvs;
+            if (part.BoneWeights != null)
+            {
+                unityMesh.boneWeights = part.BoneWeights;
+                unityMesh.bindposes = part.BindPoses;
+            }
+            unityMesh.triangles = part.Triangles;
+            if (part.Normals == null) unityMesh.RecalculateNormals();
+            if (part.MorphTargets != null && part.MorphTargets.Count > 0)
+            {
+                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int ti = 0; ti < part.MorphTargets.Count; ti++)
+                {
+                    var mt = part.MorphTargets[ti];
+                    var uniqueName = mt.Name;
+                    int suffix = 1;
+                    while (!usedNames.Add(uniqueName)) uniqueName = $"{mt.Name}_{suffix++}";
+                    unityMesh.AddBlendShapeFrame(uniqueName, 100f, mt.DeltaPositions, mt.DeltaNormals, null);
+                }
+            }
+            unityMesh.RecalculateBounds();
+
+            var holder = new GameObject($"{prep.MeshName}_p{prep.PrimIndex}_{mPart}");
+            holder.transform.SetParent(ctx.Nodes[prep.NodeIndex].transform, false);
+
+            Transform[] partBones = null;
+            if (part.CompactJointNodeIndices != null && part.CompactJointNodeIndices.Length > 0)
+            {
+                partBones = new Transform[part.CompactJointNodeIndices.Length];
+                for (int bi = 0; bi < partBones.Length; bi++)
+                {
+                    int jIdx = part.CompactJointNodeIndices[bi];
+                    partBones[bi] = (jIdx >= 0 && jIdx < ctx.Nodes.Length) ? ctx.Nodes[jIdx].transform : null;
+                }
+            }
+            else if (prep.SkinIndex >= 0 && ctx.PreparsedSkins != null && prep.SkinIndex < ctx.PreparsedSkins.Length && ctx.PreparsedSkins[prep.SkinIndex] != null)
+            {
+                if (fullSkinBones == null)
+                {
+                    var ps = ctx.PreparsedSkins[prep.SkinIndex];
+                    fullSkinBones = new Transform[ps.JointNodeIndices.Length];
+                    for (int bi = 0; bi < fullSkinBones.Length; bi++)
+                    {
+                        int jIdx = ps.JointNodeIndices[bi];
+                        fullSkinBones[bi] = (jIdx >= 0 && jIdx < ctx.Nodes.Length) ? ctx.Nodes[jIdx].transform : null;
+                    }
+                }
+                partBones = fullSkinBones;
+            }
+
+            bool hasSkin = partBones != null && partBones.Length > 0 && part.BoneWeights != null && part.BoneWeights.Length > 0;
+            if (hasSkin || unityMesh.blendShapeCount > 0)
+            {
+                var smr = holder.AddComponent<SkinnedMeshRenderer>();
+                smr.sharedMesh = unityMesh;
+                smr.sharedMaterial = material;
+                if (hasSkin)
+                {
+                    smr.bones = partBones;
+                    smr.rootBone = skinRootBone != null ? skinRootBone : partBones[0];
+                }
+                smr.updateWhenOffscreen = true;
+                smr.receiveShadows = false;
+            }
+            else
+            {
+                var mf = holder.AddComponent<MeshFilter>();
+                mf.sharedMesh = unityMesh;
+                var mr = holder.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = material;
+            }
+        }
+    }
+
+    private static string[] ReadMeshTargetNames(JsonData meshJson)
+    {
+        if (ModelTransformConfig.HasKey(meshJson, "extras") &&
+            meshJson["extras"].IsObject &&
+            ModelTransformConfig.HasKey(meshJson["extras"], "targetNames") &&
+            meshJson["extras"]["targetNames"].IsArray)
+        {
+            var tnArr = meshJson["extras"]["targetNames"];
+            var names = new string[tnArr.Count];
+            for (int ti = 0; ti < tnArr.Count; ti++)
+            {
+                names[ti] = tnArr[ti] != null ? tnArr[ti].ToString() : $"Morph_{ti}";
+            }
+            return names;
+        }
+        return null;
+    }
+
+    private static void BuildSinglePrimitiveObject(
+        GlbContext ctx,
+        int nIdx,
+        string meshName,
+        int pIdx,
+        JsonData prim,
+        Transform[] skinBones,
+        Matrix4x4[] skinBindPoses,
+        Transform skinRootBone,
+        string[] meshTargetNames)
+    {
+        int mode = ModelTransformConfig.ReadInt(prim, "mode", 4); // 4 = TRIANGLES
+        if (mode != 4) return;
+
+        int matIdx = ModelTransformConfig.ReadInt(prim, "material", -1);
+        var material = (matIdx >= 0 && matIdx < ctx.Materials.Length) ? ctx.Materials[matIdx] : ctx.DefaultMaterial;
+        int baseTexCoord = (matIdx >= 0 && ctx.MaterialBaseTexCoords != null && matIdx < ctx.MaterialBaseTexCoords.Length)
+            ? ctx.MaterialBaseTexCoords[matIdx]
+            : 0;
+
+        var builtMeshes = BuildPrimitiveMeshes(ctx, prim, $"{meshName}_p{pIdx}", skinBindPoses, baseTexCoord, meshTargetNames);
+        for (int mPart = 0; mPart < builtMeshes.Count; mPart++)
+        {
+            var unityMesh = builtMeshes[mPart];
+            var holder = new GameObject($"{meshName}_p{pIdx}_{mPart}");
+            holder.transform.SetParent(ctx.Nodes[nIdx].transform, false);
+
+            bool hasSkin = skinBones != null && skinBones.Length > 0 && unityMesh.boneWeights != null && unityMesh.boneWeights.Length > 0;
+            if (hasSkin || unityMesh.blendShapeCount > 0)
+            {
+                var smr = holder.AddComponent<SkinnedMeshRenderer>();
+                smr.sharedMesh = unityMesh;
+                smr.sharedMaterial = material;
+                if (hasSkin)
+                {
+                    smr.bones = skinBones;
+                    smr.rootBone = skinRootBone != null ? skinRootBone : skinBones[0];
+                }
+                smr.updateWhenOffscreen = true;
+                smr.receiveShadows = false;
+            }
+            else
+            {
+                var mf = holder.AddComponent<MeshFilter>();
+                mf.sharedMesh = unityMesh;
+                var mr = holder.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = material;
+            }
+        }
+    }
+
+    private static void BuildMeshesAndSkins(GlbContext ctx)
+    {
+        for (int i = 0; i < ctx.PreparsedPrimitives.Count; i++)
+        {
+            AttachPreparsedPrimitive(ctx, ctx.PreparsedPrimitives[i]);
         }
     }
 
@@ -826,7 +1643,14 @@ public static class GlbLoader
         }
     }
 
-    private static List<Mesh> BuildPrimitiveMeshes(GlbContext ctx, JsonData prim, string meshName, Matrix4x4[] skinBindPoses, int baseTexCoord)
+    private struct MorphTargetData
+    {
+        public string Name;
+        public Vector3[] DeltaPositions;
+        public Vector3[] DeltaNormals;
+    }
+
+    private static List<Mesh> BuildPrimitiveMeshes(GlbContext ctx, JsonData prim, string meshName, Matrix4x4[] skinBindPoses, int baseTexCoord, string[] meshTargetNames)
     {
         var result = new List<Mesh>();
         if (!ModelTransformConfig.HasKey(prim, "attributes") || !prim["attributes"].IsObject) return result;
@@ -935,6 +1759,39 @@ public static class GlbLoader
             flippedIndices[t * 3 + 2] = indices[t * 3 + 1];
         }
 
+        // Parse optional glTF 2.0 morph targets (BlendShapes)
+        List<MorphTargetData> morphTargets = null;
+        if (ModelTransformConfig.HasKey(prim, "targets") && prim["targets"].IsArray && prim["targets"].Count > 0)
+        {
+            var targetsArr = prim["targets"];
+            morphTargets = new List<MorphTargetData>(targetsArr.Count);
+            for (int ti = 0; ti < targetsArr.Count; ti++)
+            {
+                var tObj = targetsArr[ti];
+                if (tObj == null || !tObj.IsObject) continue;
+                int dpAcc = ModelTransformConfig.ReadInt(tObj, "POSITION", -1);
+                if (dpAcc < 0) continue;
+                var deltaPos = ReadAccessorVec3(ctx, dpAcc, flipX: true);
+                if (deltaPos == null || deltaPos.Length != positions.Length) continue;
+
+                int dnAcc = ModelTransformConfig.ReadInt(tObj, "NORMAL", -1);
+                Vector3[] deltaNorm = dnAcc >= 0 ? ReadAccessorVec3(ctx, dnAcc, flipX: true) : null;
+                if (deltaNorm != null && deltaNorm.Length != positions.Length) deltaNorm = null;
+
+                string tName = (meshTargetNames != null && ti < meshTargetNames.Length && !CustomKit.IsNullOrWhiteSpace(meshTargetNames[ti]))
+                    ? meshTargetNames[ti]
+                    : $"Morph_{ti}";
+
+                morphTargets.Add(new MorphTargetData
+                {
+                    Name = tName,
+                    DeltaPositions = deltaPos,
+                    DeltaNormals = deltaNorm
+                });
+            }
+            if (morphTargets.Count == 0) morphTargets = null;
+        }
+
         if (positions.Length <= MaxVerticesPerMesh)
         {
             var mesh = new Mesh { name = meshName };
@@ -948,6 +1805,18 @@ public static class GlbLoader
             }
             mesh.triangles = flippedIndices;
             if (normals == null) mesh.RecalculateNormals();
+            if (morphTargets != null)
+            {
+                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int ti = 0; ti < morphTargets.Count; ti++)
+                {
+                    var mt = morphTargets[ti];
+                    var uniqueName = mt.Name;
+                    int suffix = 1;
+                    while (!usedNames.Add(uniqueName)) uniqueName = $"{mt.Name}_{suffix++}";
+                    mesh.AddBlendShapeFrame(uniqueName, 100f, mt.DeltaPositions, mt.DeltaNormals, null);
+                }
+            }
             mesh.RecalculateBounds();
             result.Add(mesh);
             return result;
@@ -958,6 +1827,7 @@ public static class GlbLoader
         var partNorm = normals != null ? new List<Vector3>() : null;
         var partUv = uvs != null ? new List<Vector2>() : null;
         var partBw = boneWeights != null ? new List<BoneWeight>() : null;
+        var partOrigIndices = morphTargets != null ? new List<int>() : null;
         var partTris = new List<int>();
         var remap = new Dictionary<int, int>();
         int partNum = 0;
@@ -976,6 +1846,27 @@ public static class GlbLoader
             }
             m.triangles = partTris.ToArray();
             if (partNorm == null) m.RecalculateNormals();
+            if (morphTargets != null && partOrigIndices != null)
+            {
+                int vc = partOrigIndices.Count;
+                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int ti = 0; ti < morphTargets.Count; ti++)
+                {
+                    var mt = morphTargets[ti];
+                    var uniqueName = mt.Name;
+                    int suffix = 1;
+                    while (!usedNames.Add(uniqueName)) uniqueName = $"{mt.Name}_{suffix++}";
+                    var dp = new Vector3[vc];
+                    Vector3[] dn = mt.DeltaNormals != null ? new Vector3[vc] : null;
+                    for (int vi = 0; vi < vc; vi++)
+                    {
+                        int oi = partOrigIndices[vi];
+                        dp[vi] = mt.DeltaPositions[oi];
+                        if (dn != null) dn[vi] = mt.DeltaNormals[oi];
+                    }
+                    m.AddBlendShapeFrame(uniqueName, 100f, dp, dn, null);
+                }
+            }
             m.RecalculateBounds();
             result.Add(m);
 
@@ -983,6 +1874,7 @@ public static class GlbLoader
             partNorm?.Clear();
             partUv?.Clear();
             partBw?.Clear();
+            partOrigIndices?.Clear();
             partTris.Clear();
             remap.Clear();
         };
@@ -1006,6 +1898,7 @@ public static class GlbLoader
                     if (partNorm != null) partNorm.Add(normals[orig]);
                     if (partUv != null) partUv.Add(uvs[orig]);
                     if (partBw != null) partBw.Add(boneWeights[orig]);
+                    if (partOrigIndices != null) partOrigIndices.Add(orig);
                 }
                 partTris.Add(mapped);
             }

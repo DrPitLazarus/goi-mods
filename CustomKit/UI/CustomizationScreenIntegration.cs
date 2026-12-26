@@ -30,6 +30,14 @@ public class CustomModelTabView : MonoBehaviour
     private readonly List<Button> _modelButtons = new List<Button>();
     private readonly List<string> _modelButtonIds = new List<string>();
     private Button _vanillaButton;
+    private GameObject _expressionRow;
+    private Button _exprPrevButton;
+    private Button _exprCurrentButton;
+    private Button _exprNextButton;
+    private GameObject _expressionToggleRow;
+    private Button _blinkToggleButton;
+    private Button _faceToggleButton;
+    private GameObject _actionRow;
     private Button _refreshButton;
     private Button _openFolderButton;
 
@@ -65,6 +73,7 @@ public class CustomModelTabView : MonoBehaviour
             CustomKitManager.SyncService.OnSyncStateChanged -= HandleLibraryOrSyncChanged;
         }
         CustomModelController.OnModelChanged -= HandleControllerModelChanged;
+        FacialExpressionController.OnExpressionSettingsChanged -= UpdateExpressionButtons;
     }
 
     private void SubscribeEvents()
@@ -81,6 +90,8 @@ public class CustomModelTabView : MonoBehaviour
         }
         CustomModelController.OnModelChanged -= HandleControllerModelChanged;
         CustomModelController.OnModelChanged += HandleControllerModelChanged;
+        FacialExpressionController.OnExpressionSettingsChanged -= UpdateExpressionButtons;
+        FacialExpressionController.OnExpressionSettingsChanged += UpdateExpressionButtons;
     }
 
     private void HandleControllerModelChanged(CustomModelController ctrl)
@@ -236,12 +247,186 @@ public class CustomModelTabView : MonoBehaviour
         AppendUiTree(_customModelBlock.transform, 0, layoutInfo);
         CustomKit.Log(layoutInfo.ToString());
 
-        // Create static buttons: Vanilla lives inside the scroll list; Refresh & Open Folder stay pinned below it
+        // Create static buttons: Vanilla lives inside the scroll list; Expression controls & Model actions stay pinned below
         _vanillaButton = CreateActionButton("Vanilla (Default)", OnSelectVanillaClicked, _scrollContent);
-        _refreshButton = CreateActionButton("[Refresh Models]", OnRefreshClicked, _outerContainer);
-        _openFolderButton = CreateActionButton("[Open Models Folder]", OnOpenFolderClicked, _outerContainer);
+        BuildExpressionControls(scrollWidth);
 
+        _actionRow = CreateHorizontalRow("CustomKit_ActionRow", scrollWidth, 30f, forceExpandWidth: true);
+        _refreshButton = CreateCompactButton("[Refresh]", OnRefreshClicked, _actionRow.transform, width: 0f, height: 30f, centerText: true);
+        _openFolderButton = CreateCompactButton("[Models Folder]", OnOpenFolderClicked, _actionRow.transform, width: 0f, height: 30f, centerText: true);
+
+        UpdateExpressionButtons();
         UpdateStatusText();
+    }
+
+    private void BuildExpressionControls(float rowWidth)
+    {
+        if (_outerContainer == null || _itemButtonTemplate == null) return;
+
+        // Row 1: [ < ]  [ FACE: NEUTRAL ]  [ > ]
+        _expressionRow = CreateHorizontalRow("CustomKit_ExpressionRow", rowWidth, 32f, forceExpandWidth: false);
+        _exprPrevButton = CreateCompactButton("<", () => StepExpressionPreset(-1), _expressionRow.transform, width: 38f, height: 32f, centerText: true);
+        _exprCurrentButton = CreateCompactButton("FACE: NEUTRAL", () => StepExpressionPreset(1), _expressionRow.transform, width: 0f, height: 32f, centerText: true, flexibleWidth: 1f);
+        _exprNextButton = CreateCompactButton(">", () => StepExpressionPreset(1), _expressionRow.transform, width: 38f, height: 32f, centerText: true);
+
+        // Row 2: [ BLINK: ON ]  [ EMOTE: ON ]
+        _expressionToggleRow = CreateHorizontalRow("CustomKit_ExpressionToggleRow", rowWidth, 30f, forceExpandWidth: true);
+        _blinkToggleButton = CreateCompactButton("BLINK: ON", OnToggleBlinkClicked, _expressionToggleRow.transform, width: 0f, height: 30f, centerText: true);
+        _faceToggleButton = CreateCompactButton("EMOTE: ON", OnToggleFaceClicked, _expressionToggleRow.transform, width: 0f, height: 30f, centerText: true);
+    }
+
+    private GameObject CreateHorizontalRow(string name, float rowWidth, float rowHeight, bool forceExpandWidth)
+    {
+        var row = new GameObject(name, typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
+        row.transform.SetParent(_outerContainer, false);
+
+        var rt = row.GetComponent<RectTransform>();
+        if (_itemButtonTemplate != null && _itemButtonTemplate.GetComponent<RectTransform>() is RectTransform tplRect)
+        {
+            rt.pivot = tplRect.pivot;
+        }
+        rt.sizeDelta = new Vector2(rowWidth, rowHeight);
+
+        var le = row.GetComponent<LayoutElement>();
+        le.minWidth = rowWidth;
+        le.preferredWidth = rowWidth;
+        le.flexibleWidth = 0f;
+        le.minHeight = rowHeight;
+        le.preferredHeight = rowHeight;
+        le.flexibleHeight = 0f;
+
+        var hlg = row.GetComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 4f;
+        hlg.padding = new RectOffset(0, 0, 0, 0);
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = forceExpandWidth;
+        hlg.childForceExpandHeight = true;
+
+        return row;
+    }
+
+    private Button CreateCompactButton(string label, Action onClick, Transform parent, float width, float height, bool centerText, float flexibleWidth = 0f)
+    {
+        var btn = CreateActionButton(label, onClick, parent);
+        if (btn == null) return null;
+
+        var le = btn.GetComponent<LayoutElement>() ?? btn.gameObject.AddComponent<LayoutElement>();
+        if (width > 0f)
+        {
+            le.minWidth = width;
+            le.preferredWidth = width;
+            le.flexibleWidth = 0f;
+        }
+        else
+        {
+            le.minWidth = 40f;
+            le.preferredWidth = -1f;
+            le.flexibleWidth = flexibleWidth > 0f ? flexibleWidth : 1f;
+        }
+        le.minHeight = height;
+        le.preferredHeight = height;
+        le.flexibleHeight = 0f;
+
+        if (centerText)
+        {
+            // Clear any asymmetric left padding cloned from GoI's left-aligned voice button template
+            var btnLayout = btn.GetComponent<LayoutGroup>();
+            if (btnLayout != null)
+            {
+                btnLayout.padding = new RectOffset(0, 0, 0, 0);
+                btnLayout.childAlignment = TextAnchor.MiddleCenter;
+            }
+
+            var tmp = btn.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (tmp != null)
+            {
+                tmp.alignment = TextAlignmentOptions.Center;
+                tmp.margin = Vector4.zero;
+
+                var trt = tmp.rectTransform;
+                if (trt != null)
+                {
+                    trt.anchorMin = Vector2.zero;
+                    trt.anchorMax = Vector2.one;
+                    trt.pivot = new Vector2(0.5f, 0.5f);
+                    float padX = width > 0f && width <= 44f ? 0f : 4f;
+                    trt.offsetMin = new Vector2(padX, 0f);
+                    trt.offsetMax = new Vector2(-padX, 0f);
+                }
+            }
+
+            var legacy = btn.GetComponentInChildren<Text>(true);
+            if (legacy != null)
+            {
+                legacy.alignment = TextAnchor.MiddleCenter;
+                var lrt = legacy.rectTransform;
+                if (lrt != null)
+                {
+                    lrt.anchorMin = Vector2.zero;
+                    lrt.anchorMax = Vector2.one;
+                    lrt.pivot = new Vector2(0.5f, 0.5f);
+                    lrt.offsetMin = Vector2.zero;
+                    lrt.offsetMax = Vector2.zero;
+                }
+            }
+        }
+
+        return btn;
+    }
+
+    private void StepExpressionPreset(int delta)
+    {
+        if (CustomKit.DefaultExpression == null || CustomKit.EnableFacialExpressions == null) return;
+
+        FacialExpressionController.TryParsePreset(CustomKit.DefaultExpression.Value, out var current);
+        var presets = FacialExpressionController.AllPresets;
+        int idx = Array.IndexOf(presets, current);
+        if (idx < 0) idx = 0;
+        int nextIdx = (idx + delta + presets.Length) % presets.Length;
+
+        CustomKit.EnableFacialExpressions.Value = true;
+        CustomKit.DefaultExpression.Value = presets[nextIdx].ToString().ToLowerInvariant();
+        FacialExpressionController.NotifySettingsChanged();
+    }
+
+    private void OnToggleBlinkClicked()
+    {
+        if (CustomKit.EnableAutoBlink == null) return;
+        CustomKit.EnableAutoBlink.Value = !CustomKit.EnableAutoBlink.Value;
+        FacialExpressionController.NotifySettingsChanged();
+    }
+
+    private void OnToggleFaceClicked()
+    {
+        if (CustomKit.EnableFacialExpressions == null) return;
+        CustomKit.EnableFacialExpressions.Value = !CustomKit.EnableFacialExpressions.Value;
+        FacialExpressionController.NotifySettingsChanged();
+    }
+
+    private void UpdateExpressionButtons()
+    {
+        bool faceOn = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
+        bool blinkOn = CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value;
+        string exprName = CustomKit.DefaultExpression != null ? CustomKit.DefaultExpression.Value : "neutral";
+        if (CustomKit.IsNullOrWhiteSpace(exprName)) exprName = "neutral";
+
+        if (_exprCurrentButton != null)
+        {
+            SetButtonLabel(_exprCurrentButton, $"FACE: {exprName.ToUpperInvariant()}");
+            UIExtensions.KeepPressed(_exprCurrentButton, faceOn && !string.Equals(exprName, "neutral", StringComparison.OrdinalIgnoreCase));
+        }
+        if (_blinkToggleButton != null)
+        {
+            SetButtonLabel(_blinkToggleButton, blinkOn ? "BLINK: ON" : "BLINK: OFF");
+            UIExtensions.KeepPressed(_blinkToggleButton, blinkOn);
+        }
+        if (_faceToggleButton != null)
+        {
+            SetButtonLabel(_faceToggleButton, faceOn ? "EMOTE: ON" : "EMOTE: OFF");
+            UIExtensions.KeepPressed(_faceToggleButton, faceOn);
+        }
     }
 
     private float BuildScrollableModelList()
@@ -260,7 +445,7 @@ public class CustomModelTabView : MonoBehaviour
             else if (tplRt != null && tplRt.rect.width > 50f) buttonWidth = tplRt.rect.width;
         }
         float scrollWidth = Mathf.Clamp(buttonWidth, 240f, 380f);
-        const float scrollHeight = 250f;
+        const float scrollHeight = 220f;
 
         // ScrollView container (exact button width & pivot so left edge matches [REFRESH MODELS] pixel-for-pixel)
         _scrollViewObject = new GameObject("CustomKit_ModelScrollView", typeof(RectTransform), typeof(Image), typeof(ScrollRect), typeof(LayoutElement));
@@ -467,10 +652,11 @@ public class CustomModelTabView : MonoBehaviour
             _modelButtonIds.Add(desc.ModelId);
         }
 
-        // Order outer panel: Header -> ScrollView -> Refresh -> Open Folder -> Status
+        // Order outer panel: Header -> ScrollView -> Expression Controls -> Action Row -> Status
         if (_scrollViewObject != null) _scrollViewObject.transform.SetAsLastSibling();
-        if (_refreshButton != null) _refreshButton.transform.SetAsLastSibling();
-        if (_openFolderButton != null) _openFolderButton.transform.SetAsLastSibling();
+        if (_expressionRow != null) _expressionRow.transform.SetAsLastSibling();
+        if (_expressionToggleRow != null) _expressionToggleRow.transform.SetAsLastSibling();
+        if (_actionRow != null) _actionRow.transform.SetAsLastSibling();
         if (_statusLabel != null) _statusLabel.transform.SetAsLastSibling();
 
         if (_scrollContent is RectTransform contentRect)
@@ -671,6 +857,7 @@ public class CustomModelTabView : MonoBehaviour
             if (_screen.editPoseButton != null) UIExtensions.KeepPressed(_screen.editPoseButton, false);
 
             HighlightEquippedButton();
+            UpdateExpressionButtons();
             UpdateStatusText();
         }
     }
