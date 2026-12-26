@@ -383,7 +383,10 @@ public class FacialExpressionController : MonoBehaviour
     {
         if (_playerGraphics == null) return true;
         if (_playerGraphics.Player == null) return true; // Customization screen / profile preview
-        return _playerGraphics.Player == NetworkedPlayer.Local;
+        if (_playerGraphics.Player == NetworkedPlayer.Local) return true;
+        return CustomKit.ApplyLocalModelToAi != null &&
+               CustomKit.ApplyLocalModelToAi.Value &&
+               CustomModelController.IsAiPlayer(_playerGraphics.Player);
     }
 
     private float StepProceduralBlink(float dt)

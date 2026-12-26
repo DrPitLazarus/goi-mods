@@ -199,14 +199,14 @@ public class UpdateChecker : MonoBehaviour
                     CustomKit.HelmStepStool.Value = !CustomKit.HelmStepStool.Value;
                     if (CustomKit.HelmStepStool.Value)
                     {
-                        CustomKit.SendConsoleChatMessage("[CustomKit] Helm/Gun step-stool ENABLED.");
+                        CustomKit.SendConsoleChatMessage("[CustomKit] Captain's Wheel step-stool ENABLED.");
                     }
                     else
                     {
                         bool bottom = CustomKit.HelmBottomWheel == null || CustomKit.HelmBottomWheel.Value;
                         CustomKit.SendConsoleChatMessage(bottom
-                            ? "[CustomKit] Helm/Gun step-stool DISABLED (short characters will spin the Captain's Wheel from the bottom)."
-                            : "[CustomKit] Helm/Gun step-stool DISABLED.");
+                            ? "[CustomKit] Captain's Wheel step-stool DISABLED (short characters will spin the Captain's Wheel from the bottom)."
+                            : "[CustomKit] Captain's Wheel step-stool DISABLED (hands reach up to the top of the wheel from deck).");
                     }
                 }
                 break;
@@ -222,6 +222,12 @@ public class UpdateChecker : MonoBehaviour
             case "face":
             case "emote":
                 HandleFaceCommand(rest);
+                break;
+
+            case "ai":
+            case "testai":
+            case "bots":
+                HandleAiTestCommand(rest);
                 break;
 
             case "debugtool":
@@ -260,9 +266,10 @@ public class UpdateChecker : MonoBehaviour
             "/customkit brightness <0.2-1.5> - Adjust custom model brightness\n" +
             "/customkit shading <auto|diffuse|unlit> - Switch GLB shading mode\n" +
             "/customkit stool - Toggle wooden step-stool (off = spin wheel from bottom)\n" +
-            "/customkit helm <stool|bottom|off> - Set short-character helm mode\n" +
+            "/customkit helm <stool|bottom|top> - Set short-character helm mode\n" +
             "/customkit physics [0.0-2.0] - Toggle hair/skirt physics or set intensity\n" +
             "/customkit face <mood|blink|on|off> - Set facial expression (neutral/smile/happy/sad/angry/surprised/smug/sleepy)\n" +
+            "/customkit ai [on|off] - Test mode: apply your current model to AI players\n" +
             "/customkit folder - Open local Models/ folder\n" +
             "/customkit dumpbones - Log GoI PlayerRig bone names for rigging\n" +
             "/customkit debugtool - Toggle tool/effect position debug logging\n" +
@@ -381,16 +388,16 @@ public class UpdateChecker : MonoBehaviour
             CustomKit.HelmBottomWheel.Value = true;
             CustomKit.SendConsoleChatMessage("[CustomKit] Helm mode set to BOTTOM-WHEEL (short characters stand on deck and spin the wheel from the bottom).");
         }
-        else if (mode == "off" || mode == "none")
+        else if (mode == "top" || mode == "off" || mode == "none")
         {
             CustomKit.HelmStepStool.Value = false;
             CustomKit.HelmBottomWheel.Value = false;
-            CustomKit.SendConsoleChatMessage("[CustomKit] Helm mode set to OFF (no step-stool or bottom-wheel adjustment).");
+            CustomKit.SendConsoleChatMessage("[CustomKit] Helm mode set to TOP (stand on deck and reach up to the top of the wheel).");
         }
         else
         {
-            string cur = CustomKit.HelmStepStool.Value ? "stool" : (CustomKit.HelmBottomWheel.Value ? "bottom" : "off");
-            CustomKit.SendConsoleChatMessage($"[CustomKit] Current helm mode: {cur}. Usage: /customkit helm <stool|bottom|off>");
+            string cur = CustomKit.HelmStepStool.Value ? "stool" : (CustomKit.HelmBottomWheel.Value ? "bottom" : "top");
+            CustomKit.SendConsoleChatMessage($"[CustomKit] Current helm mode: {cur}. Usage: /customkit helm <stool|bottom|top>");
         }
     }
 
@@ -472,6 +479,51 @@ public class UpdateChecker : MonoBehaviour
 
         CustomKit.SendConsoleChatMessage(
             $"[CustomKit] Unknown expression '{token}'. Available: {FacialExpressionController.GetPresetListText()}, blink, on, off");
+    }
+
+    private static void HandleAiTestCommand(string arg)
+    {
+        if (CustomKit.ApplyLocalModelToAi == null) return;
+
+        var token = (arg ?? string.Empty).Trim().ToLowerInvariant();
+        if (token == "on" || token == "enable" || token == "true" || token == "1")
+        {
+            CustomKit.ApplyLocalModelToAi.Value = true;
+        }
+        else if (token == "off" || token == "disable" || token == "false" || token == "0")
+        {
+            CustomKit.ApplyLocalModelToAi.Value = false;
+        }
+        else if (CustomKit.IsNullOrWhiteSpace(token))
+        {
+            CustomKit.ApplyLocalModelToAi.Value = !CustomKit.ApplyLocalModelToAi.Value;
+        }
+        else
+        {
+            CustomKit.SendConsoleChatMessage("[CustomKit] Usage: /customkit ai [on|off]");
+            return;
+        }
+
+        int aiCount = CustomModelController.RefreshAllAiPlayers();
+        if (CustomKit.ApplyLocalModelToAi.Value)
+        {
+            var localDesc = CustomKitManager.SyncService?.GetLocalEquippedDescriptor();
+            if (localDesc != null)
+            {
+                CustomKit.SendConsoleChatMessage(
+                    $"[CustomKit] AI model preview ENABLED: applied '{localDesc.DisplayName}' to {aiCount} active AI player(s).");
+            }
+            else
+            {
+                CustomKit.SendConsoleChatMessage(
+                    "[CustomKit] AI model preview ENABLED (equip a custom model first to see it on AI players).");
+            }
+        }
+        else
+        {
+            CustomKit.SendConsoleChatMessage(
+                $"[CustomKit] AI model preview DISABLED: restored {aiCount} AI player(s) to vanilla.");
+        }
     }
 
     private static void HandleDumpBonesCommand()

@@ -19,8 +19,63 @@ public class CustomModelController : MonoBehaviour
     public PlayerGraphics PlayerGraphics { get; private set; }
     public int BoundUserId { get; private set; } = -1;
     public bool IsPreviewAvatar { get; set; } = false;
+    public bool IsAiPreviewController => PlayerGraphics != null && IsAiPlayer(PlayerGraphics.Player);
     public string ActiveModelId => _activeDescriptor?.ModelId;
     public bool HasActiveCustomModel => _activeDescriptor != null && _customInstance != null;
+
+    public static bool IsAiPlayer(NetworkedPlayer player)
+    {
+        if (player == null || player.IsLocalPlayer) return false;
+        return (player.PlayerType & Muse.Icarus.Common.AvatarType.AI) != 0 ||
+               (!player.IsHuman && player.UserId <= 0);
+    }
+
+    public static int RefreshAllAiPlayers()
+    {
+        bool enabled = CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value;
+        var localDesc = enabled ? CustomKitManager.SyncService?.GetLocalEquippedDescriptor() : null;
+
+        // Discover any already-spawned AI PlayerGraphics in the active scene that do not have a controller yet
+        var allGraphics = UnityEngine.Object.FindObjectsOfType<PlayerGraphics>();
+        if (allGraphics != null)
+        {
+            for (int i = 0; i < allGraphics.Length; i++)
+            {
+                var pg = allGraphics[i];
+                if (pg == null || !IsAiPlayer(pg.Player)) continue;
+                var ctrl = GetOrAdd(pg);
+                if (ctrl != null && ctrl.BoundUserId < 0)
+                {
+                    ctrl.BindUser(pg.Player.UserId, isPreview: false);
+                }
+            }
+        }
+
+        int updated = 0;
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl == null)
+            {
+                ActiveControllers.RemoveAt(i);
+                continue;
+            }
+
+            if (!ctrl.IsAiPreviewController) continue;
+
+            if (enabled && localDesc != null)
+            {
+                ctrl.ApplyModel(localDesc);
+            }
+            else
+            {
+                ctrl.ClearCustomModel(clearPending: true);
+            }
+            updated++;
+        }
+
+        return updated;
+    }
 
     /// <summary>
     /// Returns the vertical camera Y offset (relative to vanilla GoI's 1.54m portrait camera height)
@@ -201,8 +256,12 @@ public class CustomModelController : MonoBehaviour
             return;
         }
 
-        // Respect opt-out setting for other players
+        // Respect opt-out setting for other human players (still allow AI preview test mode when explicitly enabled)
+        bool allowAiTest = IsAiPreviewController &&
+                           CustomKit.ApplyLocalModelToAi != null &&
+                           CustomKit.ApplyLocalModelToAi.Value;
         if (!IsPreviewAvatar &&
+            !allowAiTest &&
             CustomKit.ShowOtherPlayersCustomModels != null &&
             !CustomKit.ShowOtherPlayersCustomModels.Value &&
             NetworkedPlayer.Local != null &&
@@ -980,7 +1039,7 @@ internal static class CustomModelRendererPatches
     [HarmonyPostfix]
     private static void OnPlayerRegistered(NetworkedPlayer __instance)
     {
-        if (__instance == null || __instance.UserId <= 0) return;
+        if (__instance == null || __instance.UserId <= 0 || CustomModelController.IsAiPlayer(__instance)) return;
 
         if (CustomKitManager.SyncService != null)
         {
@@ -997,9 +1056,41 @@ internal static class CustomModelRendererPatches
         var ctrl = CustomModelController.GetOrAdd(__instance.Graphics);
         ctrl.BindUser(__instance.UserId, isPreview: false);
 
+        if (CustomModelController.IsAiPlayer(__instance))
+        {
+            if (CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
+            {
+                var localDesc = CustomKitManager.SyncService?.GetLocalEquippedDescriptor();
+                if (localDesc != null)
+                {
+                    ctrl.ApplyModel(localDesc);
+                }
+            }
+            return;
+        }
+
         if (CustomKitManager.SyncService != null)
         {
             CustomKitManager.SyncService.ApplyCachedOrFetchForUser(__instance.UserId, ctrl);
+        }
+    }
+
+    [HarmonyPatch(typeof(NetworkedPlayer), nameof(NetworkedPlayer.PlayerType), MethodType.Setter)]
+    [HarmonyPostfix]
+    private static void OnPlayerTypeSet(NetworkedPlayer __instance)
+    {
+        if (__instance == null || __instance.Graphics == null) return;
+        if (CustomKit.ApplyLocalModelToAi == null || !CustomKit.ApplyLocalModelToAi.Value) return;
+        if (!CustomModelController.IsAiPlayer(__instance)) return;
+
+        var localDesc = CustomKitManager.SyncService?.GetLocalEquippedDescriptor();
+        if (localDesc == null) return;
+
+        var ctrl = CustomModelController.GetOrAdd(__instance.Graphics);
+        if (ctrl != null && !ctrl.HasActiveCustomModel)
+        {
+            ctrl.BindUser(__instance.UserId, isPreview: false);
+            ctrl.ApplyModel(localDesc);
         }
     }
 
@@ -1010,6 +1101,22 @@ internal static class CustomModelRendererPatches
         if (__instance == null) return;
 
         var ctrl = CustomModelController.GetOrAdd(__instance);
+        if (__instance.Player != null && CustomModelController.IsAiPlayer(__instance.Player))
+        {
+            if (CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
+            {
+                var localDesc = CustomKitManager.SyncService?.GetLocalEquippedDescriptor();
+                if (localDesc != null)
+                {
+                    ctrl.BindUser(__instance.Player.UserId, isPreview: false);
+                    ctrl.ApplyModel(localDesc);
+                    return;
+                }
+            }
+            ctrl.OnRigLoaded();
+            return;
+        }
+
         if (ctrl.BoundUserId <= 0 && __instance.Player != null && __instance.Player.UserId > 0)
         {
             ctrl.BindUser(__instance.Player.UserId, isPreview: false);

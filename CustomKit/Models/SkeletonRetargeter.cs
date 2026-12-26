@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.RegularExpressions;
+using Muse.Goi2.Entity;
 using UnityEngine;
 
 namespace CustomKit.Models;
@@ -225,9 +226,17 @@ public class SkeletonRetargeter : MonoBehaviour
     // Computed once from static bind-pose dimensions so the character & stool stay rock-solid while hands turn the wheel!
     private Vector3 _customRootBaseLocalPos;
     private Vector3 _currentMountOffset;
+    private float _seatedBlend;
+    private float _gunGripCurl;
     private float _staticArmReachDeficit;
     private GameObject _stepStoolObject;
     private float _builtStoolHeight;
+
+    // Mapped custom finger bones (cached at Initialize for tightening grip on light/heavy guns)
+    private Transform _customLeftIndex1, _customLeftPinky1;
+    private Transform _customRightIndex1, _customRightPinky1;
+    private readonly List<KeyValuePair<Transform, float>> _leftGripFingers = new List<KeyValuePair<Transform, float>>();
+    private readonly List<KeyValuePair<Transform, float>> _rightGripFingers = new List<KeyValuePair<Transform, float>>();
 
     // Optional SpringBoneSimulator & FacialExpressionController stepped right after humanoid retargeting & Arm IK
     private SpringBoneSimulator _springSimulator;
@@ -271,7 +280,15 @@ public class SkeletonRetargeter : MonoBehaviour
         _goiEquipmentTransform = null;
         _lastSaneEqLocalOffset = Vector3.zero;
         _currentMountOffset = Vector3.zero;
+        _seatedBlend = 0f;
+        _gunGripCurl = 0f;
         _staticArmReachDeficit = 0f;
+        _customLeftIndex1 = null;
+        _customLeftPinky1 = null;
+        _customRightIndex1 = null;
+        _customRightPinky1 = null;
+        _leftGripFingers.Clear();
+        _rightGripFingers.Clear();
         DestroyStepStool();
         if (_customRoot != null)
         {
@@ -485,6 +502,14 @@ public class SkeletonRetargeter : MonoBehaviour
         matchedPairs.TryGetValue("rightArm", out _customRightArm);
         matchedPairs.TryGetValue("rightForeArm", out _customRightForeArm);
 
+        // Cache finger chains (parent-to-child order) so turrets get a snug closed grip around the handles
+        matchedPairs.TryGetValue("leftHandIndex1", out _customLeftIndex1);
+        matchedPairs.TryGetValue("leftHandPinky1", out _customLeftPinky1);
+        matchedPairs.TryGetValue("rightHandIndex1", out _customRightIndex1);
+        matchedPairs.TryGetValue("rightHandPinky1", out _customRightPinky1);
+        CacheGripFingerChain(matchedPairs, "leftHand", _leftGripFingers);
+        CacheGripFingerChain(matchedPairs, "rightHand", _rightGripFingers);
+
         if (goiBonesByName.TryGetValue("rightHand", out _goiRightHand) &&
             matchedPairs.TryGetValue("rightHand", out _customRightHand))
         {
@@ -577,14 +602,60 @@ public class SkeletonRetargeter : MonoBehaviour
         }
     }
 
+    private bool IsSeatedTurret(Turret turret, Vector3 goiHipsNowInRig)
+    {
+        if (turret == null) return false;
+        var slotSize = turret.SlotSize;
+        if (slotSize == ShipPartSlotSize.MEDIUM ||
+            slotSize == ShipPartSlotSize.LARGE ||
+            slotSize == ShipPartSlotSize.AI_MEDIUM ||
+            slotSize == ShipPartSlotSize.AI_LARGE)
+        {
+            return true;
+        }
+        // Fallback: seated gun animations drop GoI's hips significantly below standing bind height
+        if (_goiHips != null && goiHipsNowInRig.y < _goiHipsBindPosInRig.y - 0.16f)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private Vector3 ComputeDesiredHipsInRig(Vector3 goiHipsNowInRig, float heightDeficit)
+    {
+        Vector3 deltaPos = (goiHipsNowInRig - _goiHipsBindPosInRig) * _hipsHeightScale;
+        Vector3 standingHips = _customHipsBindPosInGoiRef + deltaPos + _currentMountOffset;
+        if (_seatedBlend <= 0.0001f)
+        {
+            return standingHips;
+        }
+
+        // Seated on a heavy gun chair: sit slightly forward on the seat cushion so the torso cleanly clears the
+        // backrest and shorter arms comfortably grip the handlebars without hyper-extending.
+        float seatForward = Mathf.Clamp(_staticArmReachDeficit * 0.55f + 0.05f, 0.05f, 0.11f);
+        Vector3 seatedHips = goiHipsNowInRig + new Vector3(0f, 0f, seatForward);
+        return Vector3.Lerp(standingHips, seatedHips, _seatedBlend);
+    }
+
     private void UpdateMountStepStoolAndHandIK(AnimationLogic animLogic)
     {
         bool enableStool = CustomKit.HelmStepStool == null || CustomKit.HelmStepStool.Value;
         bool enableBottomWheel = CustomKit.HelmBottomWheel == null || CustomKit.HelmBottomWheel.Value;
         bool onHelm = animLogic != null && animLogic.currentHelm != null;
-        bool onTurret = animLogic != null && animLogic.currentTurret != null;
-        bool isMountedOnControl = onHelm || onTurret;
+        Turret turret = animLogic != null ? animLogic.currentTurret : null;
+        bool onTurret = turret != null;
         float heightDeficit = (CustomHeadBindHeight > 0.1f) ? Mathf.Max(0f, GoiHeadBindHeight - CustomHeadBindHeight) : 0f;
+
+        Vector3 goiHipsNowInRig = (_goiHips != null)
+            ? _goiRefTransform.InverseTransformPoint(_goiHips.position)
+            : _goiHipsBindPosInRig;
+
+        bool onSeatedTurret = onTurret && IsSeatedTurret(turret, goiHipsNowInRig);
+        bool onStandingTurret = onTurret && !onSeatedTurret;
+
+        // Smoothly blend into/out of seated heavy-gun hip alignment (no step-stool when sitting in a chair!)
+        _seatedBlend = Mathf.MoveTowards(_seatedBlend, onSeatedTurret ? 1f : 0f, Time.deltaTime * 6.0f);
+        _gunGripCurl = Mathf.MoveTowards(_gunGripCurl, onTurret ? 1f : 0f, Time.deltaTime * 8.0f);
 
         // When step-stool is disabled, short characters on the Captain's Wheel stand on deck and spin the wheel from the BOTTOM!
         bool useBottomWheelGrip = !enableStool && enableBottomWheel && onHelm && heightDeficit > 0.05f;
@@ -592,15 +663,28 @@ public class SkeletonRetargeter : MonoBehaviour
         // Use completely static bind-pose height & arm-reach deficits so the stool and character never jiggle
         // while the hands move around the wheel or aim a gun!
         Vector3 targetOffset = Vector3.zero;
-        if (enableStool && isMountedOnControl && (heightDeficit > 0.05f || _staticArmReachDeficit > 0.03f))
+        if (onSeatedTurret)
+        {
+            // Seated heavy gun: hips sit directly on the chair cushion via _seatedBlend; do not lift root or spawn a stool!
+            targetOffset = Vector3.zero;
+        }
+        else if (onStandingTurret)
+        {
+            // Standing light gun: keep feet on the deck (no sliding stool) with enough stand-off distance
+            // from the breech for a natural L-shaped elbow bend onto the grips.
+            float targetZ = Mathf.Clamp(_staticArmReachDeficit + 0.02f, 0.0f, 0.22f);
+            targetOffset = new Vector3(0f, 0f, targetZ);
+        }
+        else if (enableStool && onHelm && (heightDeficit > 0.05f || _staticArmReachDeficit > 0.03f))
         {
             float targetY = heightDeficit > 0.05f ? Mathf.Min(heightDeficit, 0.75f) : 0f;
             float targetZ = _staticArmReachDeficit;
             targetOffset = new Vector3(0f, targetY, targetZ);
         }
-        else if (useBottomWheelGrip && _staticArmReachDeficit > 0.02f)
+        else if (onHelm && _staticArmReachDeficit > 0.02f)
         {
-            // Keep feet firmly on the deck (targetY = 0) and step slightly closer to comfortably reach the lower wheel rim
+            // Both bottom-wheel and helm-top (top-wheel from deck) modes keep feet on deck (targetY = 0)
+            // and step slightly closer so arms comfortably reach the wheel rim.
             targetOffset = new Vector3(0f, 0f, _staticArmReachDeficit);
         }
 
@@ -611,11 +695,9 @@ public class SkeletonRetargeter : MonoBehaviour
         {
             _customRoot.localPosition = _customRootBaseLocalPos + _currentMountOffset;
         }
-        if (_goiHips != null && _customHips != null && _currentMountOffset.sqrMagnitude > 1e-6f)
+        if (_goiHips != null && _customHips != null && (_currentMountOffset.sqrMagnitude > 1e-6f || _seatedBlend > 0.0001f))
         {
-            Vector3 goiHipsNowInRig = _goiRefTransform.InverseTransformPoint(_goiHips.position);
-            Vector3 deltaPos = (goiHipsNowInRig - _goiHipsBindPosInRig) * _hipsHeightScale;
-            _customHips.position = _goiRefTransform.TransformPoint(_customHipsBindPosInGoiRef + deltaPos + _currentMountOffset);
+            _customHips.position = _goiRefTransform.TransformPoint(ComputeDesiredHipsInRig(goiHipsNowInRig, heightDeficit));
         }
 
         // Solve 2-bone Arm IK so both hands physically grip the Helm wheel (top or bottom rim!) / Turret handles
@@ -640,8 +722,52 @@ public class SkeletonRetargeter : MonoBehaviour
                     preserveWorldHandRot: false, elbowHintWorldDir: rightElbowHint, handForearmRollDeg: -50f);
             }
         }
-        else if (isMountedOnControl && enableStool)
+        else if (onTurret)
         {
+            // Use GoI's live animated/IK hand positions (_goiLeftHand / _goiRightHand) rather than Turret.leftHand/rightHand
+            // (which are legacy/narrow locators unused by SmallGunUpdate).
+            if (_goiLeftHand != null && _goiRightHand != null)
+            {
+                Vector3 leftTarget = _goiLeftHand.position;
+                Vector3 rightTarget = _goiRightHand.position;
+
+                if (onSeatedTurret)
+                {
+                    Vector3 heavyNudge = _goiRefTransform.up * 0.06f + _goiRefTransform.forward * 0.05f;
+                    leftTarget += heavyNudge;
+                    rightTarget += heavyNudge;
+                }
+                else
+                {
+                    // Standing light guns: pull both hands slightly inward toward centerline (~4.5cm each)
+                    // and nudge slightly forward so smaller palms wrap squarely onto the two handles.
+                    Vector3 lToR = rightTarget - leftTarget;
+                    float span = lToR.magnitude;
+                    if (span > 0.16f)
+                    {
+                        Vector3 inwardDir = lToR / span;
+                        float inset = Mathf.Min(0.045f, (span - 0.14f) * 0.5f);
+                        leftTarget += inwardDir * inset;
+                        rightTarget -= inwardDir * inset;
+                    }
+                    Vector3 lightNudge = _goiRefTransform.forward * 0.05f;
+                    leftTarget += lightNudge;
+                    rightTarget += lightNudge;
+                }
+
+                if (_customLeftArm != null && _customLeftForeArm != null && _customLeftHand != null)
+                {
+                    SolveTwoBoneArmIK(_customLeftArm, _customLeftForeArm, _customLeftHand, leftTarget);
+                }
+                if (_customRightArm != null && _customRightForeArm != null && _customRightHand != null)
+                {
+                    SolveTwoBoneArmIK(_customRightArm, _customRightForeArm, _customRightHand, rightTarget);
+                }
+            }
+        }
+        else if (onHelm)
+        {
+            // Both step-stool and helm-top (standing on deck) modes use 2-bone Arm IK to place hands onto the top wheel rim.
             if (_goiLeftHand != null && _customLeftArm != null && _customLeftForeArm != null && _customLeftHand != null)
             {
                 SolveTwoBoneArmIK(_customLeftArm, _customLeftForeArm, _customLeftHand, _goiLeftHand.position);
@@ -652,7 +778,15 @@ public class SkeletonRetargeter : MonoBehaviour
             }
         }
 
+        // Tighten finger grip around light & heavy gun handles (smoothly blended so mounting/dismounting never snaps)
+        if (_gunGripCurl > 0.001f)
+        {
+            ApplyFingerGripCurl(_customLeftIndex1, _customLeftPinky1, isLeft: true, _leftGripFingers, _gunGripCurl);
+            ApplyFingerGripCurl(_customRightIndex1, _customRightPinky1, isLeft: false, _rightGripFingers, _gunGripCurl);
+        }
+
         bool showStool = enableStool &&
+                         onHelm &&
                          _currentMountOffset.y > 0.03f &&
                          (_playerGraphics == null || !_playerGraphics.firstPerson);
 
@@ -713,6 +847,67 @@ public class SkeletonRetargeter : MonoBehaviour
         // 180-degree rotation around the wheel axle negates the radial vector in the wheel plane while keeping exact rim depth
         bottomLeftTarget = wheelCenter + axialR - radialR;
         bottomRightTarget = wheelCenter + axialL - radialL;
+    }
+
+    private static void CacheGripFingerChain(
+        Dictionary<string, Transform> matchedPairs,
+        string handPrefix,
+        List<KeyValuePair<Transform, float>> target)
+    {
+        // Added in parent-to-child order so each knuckle's curl flows cleanly to distal phalanges.
+        // Angles are extra curl on top of GoI's existing grip animation so flat-bind-pose custom hands close tightly.
+        var spec = new[]
+        {
+            new KeyValuePair<string, float>("Index1", 24f),
+            new KeyValuePair<string, float>("Index2", 48f),
+            new KeyValuePair<string, float>("Index3", 38f),
+            new KeyValuePair<string, float>("Middle1", 32f),
+            new KeyValuePair<string, float>("Middle2", 50f),
+            new KeyValuePair<string, float>("Middle3", 40f),
+            new KeyValuePair<string, float>("Ring1", 34f),
+            new KeyValuePair<string, float>("Ring2", 52f),
+            new KeyValuePair<string, float>("Ring3", 40f),
+            new KeyValuePair<string, float>("Pinky1", 36f),
+            new KeyValuePair<string, float>("Pinky2", 52f),
+            new KeyValuePair<string, float>("Pinky3", 40f),
+            new KeyValuePair<string, float>("Thumb1", 10f),
+            new KeyValuePair<string, float>("Thumb2", 22f),
+            new KeyValuePair<string, float>("Thumb3", 26f)
+        };
+
+        for (int i = 0; i < spec.Length; i++)
+        {
+            Transform b;
+            if (matchedPairs.TryGetValue(handPrefix + spec[i].Key, out b) && b != null)
+            {
+                target.Add(new KeyValuePair<Transform, float>(b, spec[i].Value));
+            }
+        }
+    }
+
+    private static void ApplyFingerGripCurl(
+        Transform index1,
+        Transform pinky1,
+        bool isLeft,
+        List<KeyValuePair<Transform, float>> fingers,
+        float blend)
+    {
+        if (index1 == null || pinky1 == null || fingers == null || fingers.Count == 0) return;
+
+        // Coordinate-agnostic palm-inward curl axis:
+        // Left hand:  (index1 - pinky1) -> +angle curls fingers into the palm
+        // Right hand: (pinky1 - index1) -> +angle curls fingers into the palm
+        Vector3 axisVec = isLeft ? (index1.position - pinky1.position) : (pinky1.position - index1.position);
+        if (axisVec.sqrMagnitude < 1e-6f) return;
+        Vector3 curlAxis = axisVec.normalized;
+
+        for (int i = 0; i < fingers.Count; i++)
+        {
+            var bone = fingers[i].Key;
+            if (bone == null) continue;
+            float deg = fingers[i].Value * blend;
+            bone.rotation = Quaternion.AngleAxis(deg, curlAxis) * bone.rotation;
+        }
     }
 
     /// <summary>
@@ -1050,12 +1245,12 @@ public class SkeletonRetargeter : MonoBehaviour
 
         var animLogic = _playerRig.animationLogic;
 
-        // Transfer hips vertical/root motion offset (crouching, running bob, victory pose jumps)
+        // Transfer hips vertical/root motion offset (crouching, running bob, victory pose jumps, seated heavy guns)
         if (_goiHips != null && _customHips != null)
         {
             Vector3 goiHipsNowInRig = _goiRefTransform.InverseTransformPoint(_goiHips.position);
-            Vector3 deltaPos = (goiHipsNowInRig - _goiHipsBindPosInRig) * _hipsHeightScale;
-            _customHips.position = _goiRefTransform.TransformPoint(_customHipsBindPosInGoiRef + deltaPos + _currentMountOffset);
+            float heightDeficit = (CustomHeadBindHeight > 0.1f) ? Mathf.Max(0f, GoiHeadBindHeight - CustomHeadBindHeight) : 0f;
+            _customHips.position = _goiRefTransform.TransformPoint(ComputeDesiredHipsInRig(goiHipsNowInRig, heightDeficit));
         }
 
         // Transfer delta rotations from bind pose in _goiRefTransform space (top-down parent-to-child order)

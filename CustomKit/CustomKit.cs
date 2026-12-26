@@ -36,6 +36,7 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<bool> EnableFacialExpressions { get; private set; }
     public static ConfigEntry<bool> EnableAutoBlink { get; private set; }
     public static ConfigEntry<string> DefaultExpression { get; private set; }
+    public static ConfigEntry<bool> ApplyLocalModelToAi { get; private set; }
     public static ConfigEntry<int> MaxDownloadSizeMB { get; private set; }
     public static ConfigEntry<float> SyncIntervalSeconds { get; private set; }
     public static ConfigEntry<string> LastEquippedModelId { get; private set; }
@@ -157,7 +158,7 @@ public class CustomKit : BaseUnityPlugin
             "Rendering",
             "HelmStepStool",
             true,
-            "Give shorter custom characters a wooden step-stool when using the Captain's Wheel or guns so they can reach the controls.");
+            "Give shorter custom characters a wooden step-stool when using the Captain's Wheel so they can reach the controls.");
 
         HelmBottomWheel = Config.Bind(
             "Rendering",
@@ -194,6 +195,12 @@ public class CustomKit : BaseUnityPlugin
             "DefaultExpression",
             "neutral",
             "Default facial expression preset: neutral, smile, happy, sad, angry, surprised, smug, or sleepy.");
+
+        ApplyLocalModelToAi = Config.Bind(
+            "Testing",
+            "ApplyLocalModelToAi",
+            false,
+            "Test mode: replace AI player models with your currently equipped custom model to preview how other players look (e.g. manning guns or repairing).");
 
         LastEquippedModelId = Config.Bind(
             "State",

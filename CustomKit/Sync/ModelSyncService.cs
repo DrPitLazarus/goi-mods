@@ -34,6 +34,16 @@ public class ModelSyncService : MonoBehaviour
     public string LastSyncStatus { get; private set; } = "Ready";
     public string LocalEquippedModelId { get; private set; }
 
+    public CustomModelDescriptor GetLocalEquippedDescriptor()
+    {
+        if (CustomKit.IsNullOrWhiteSpace(LocalEquippedModelId) || CustomKitManager.ModelLibrary == null)
+        {
+            return null;
+        }
+        return CustomKitManager.ModelLibrary.GetDescriptor(LocalEquippedModelId) ??
+               CustomKitManager.ModelLibrary.FindByNameOrId(LocalEquippedModelId);
+    }
+
     public event Action OnSyncStateChanged;
 
     private void Start()
@@ -143,13 +153,13 @@ public class ModelSyncService : MonoBehaviour
         {
             foreach (var kv in NetworkedPlayer.ByUserId)
             {
-                if (kv.Key > 0) userIds.Add(kv.Key);
+                if (kv.Key > 0 && !CustomModelController.IsAiPlayer(kv.Value)) userIds.Add(kv.Key);
             }
         }
 
         foreach (var ctrl in CustomModelController.All)
         {
-            if (ctrl != null && ctrl.BoundUserId > 0)
+            if (ctrl != null && ctrl.BoundUserId > 0 && !ctrl.IsAiPreviewController)
             {
                 userIds.Add(ctrl.BoundUserId);
             }
@@ -211,6 +221,11 @@ public class ModelSyncService : MonoBehaviour
             EnsureModelReadyAndApply(localAssignment, null);
         }
 
+        if (CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
+        {
+            CustomModelController.RefreshAllAiPlayers();
+        }
+
         if (uploadToServer && localUserId > 0)
         {
             StartCoroutine(EquipAndSyncCoroutine(localUserId, descriptor, onComplete));
@@ -235,10 +250,18 @@ public class ModelSyncService : MonoBehaviour
         {
             _assignmentsByUser.Remove(localUserId);
             CustomModelController.RefreshAllForUser(localUserId, null);
+            if (CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
+            {
+                CustomModelController.RefreshAllAiPlayers();
+            }
             StartCoroutine(DeletePlayerAssignmentCoroutine(localUserId, onComplete));
         }
         else
         {
+            if (CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
+            {
+                CustomModelController.RefreshAllAiPlayers();
+            }
             SetStatus("Reset to vanilla avatar.");
             onComplete?.Invoke(true, LastSyncStatus);
         }
