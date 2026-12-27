@@ -559,6 +559,7 @@ public class UpdateChecker : MonoBehaviour
         {
             CustomKit.EnableFacialExpressions.Value = false;
             FacialExpressionController.NotifySettingsChanged();
+            CustomKitManager.SyncService?.SyncLocalFaceSettings();
             CustomKit.SendConsoleChatMessage("[CustomKit] Facial expressions DISABLED.");
             return;
         }
@@ -567,6 +568,7 @@ public class UpdateChecker : MonoBehaviour
         {
             CustomKit.EnableFacialExpressions.Value = true;
             FacialExpressionController.NotifySettingsChanged();
+            CustomKitManager.SyncService?.SyncLocalFaceSettings();
             CustomKit.SendConsoleChatMessage($"[CustomKit] Facial expressions ENABLED (preset={CustomKit.DefaultExpression.Value}).");
             return;
         }
@@ -577,6 +579,7 @@ public class UpdateChecker : MonoBehaviour
             {
                 CustomKit.EnableAutoBlink.Value = !CustomKit.EnableAutoBlink.Value;
                 FacialExpressionController.NotifySettingsChanged();
+                CustomKitManager.SyncService?.SyncLocalFaceSettings();
                 CustomKit.SendConsoleChatMessage($"[CustomKit] Facial auto-blink {(CustomKit.EnableAutoBlink.Value ? "ENABLED" : "DISABLED")}.");
             }
             return;
@@ -587,6 +590,7 @@ public class UpdateChecker : MonoBehaviour
             CustomKit.EnableFacialExpressions.Value = true;
             CustomKit.DefaultExpression.Value = preset.ToString().ToLowerInvariant();
             FacialExpressionController.NotifySettingsChanged();
+            CustomKitManager.SyncService?.SyncLocalFaceSettings();
             CustomKit.SendConsoleChatMessage($"[CustomKit] Facial expression set to '{CustomKit.DefaultExpression.Value}'.");
             return;
         }

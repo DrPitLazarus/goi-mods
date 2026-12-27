@@ -140,130 +140,218 @@ public class ModelLibrary : MonoBehaviour
         OnLibraryChanged?.Invoke();
     }
 
+    private struct LocalModelSnapshot
+    {
+        public string LocalPath;
+        public string ConfigJson;
+        public CustomModelFormat Format;
+    }
+
+    private static string SerializeTransformConfig(ModelTransformConfig config)
+    {
+        try
+        {
+            return (config ?? ModelTransformConfig.Default()).ToJsonData().ToJson();
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
     /// <summary>
     /// Scans BepInEx/plugins/CustomKit/Models/ for:
     /// - Unity 5.5.4 AssetBundles (.assetbundle, .unity3d, .bundle)
+    /// - Binary glTF 2.0 (.glb / .glb.gz)
     /// - Standalone Wavefront .obj files
     /// - Packaged OBJ archives (.ckobj, .zip)
-    /// - Subdirectories containing at least one .obj file (with optional .mtl, textures, model.json)
+    /// - Subdirectories containing at least one .glb or .obj file (with optional .mtl, textures, model.json)
     /// </summary>
     public void ScanLocalModels()
     {
-        // Unload previously cached local templates so edited textures/MTL/JSON reload cleanly
+        var previousLocal = new Dictionary<string, LocalModelSnapshot>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < _localModels.Count; i++)
         {
-            UnloadTemplate(_localModels[i].ModelId);
+            var prev = _localModels[i];
+            if (prev == null || CustomKit.IsNullOrWhiteSpace(prev.ModelId)) continue;
+            previousLocal[prev.ModelId] = new LocalModelSnapshot
+            {
+                LocalPath = prev.LocalPath ?? string.Empty,
+                ConfigJson = SerializeTransformConfig(prev.TransformConfig),
+                Format = prev.Format
+            };
         }
+
         _localModels.Clear();
 
         if (!Directory.Exists(CustomKit.ModelsDirectory))
         {
             Directory.CreateDirectory(CustomKit.ModelsDirectory);
-            OnLibraryChanged?.Invoke();
-            return;
         }
-
-        try
+        else
         {
-            // 1. Top-level files
-            var files = Directory.GetFiles(CustomKit.ModelsDirectory);
-            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var file in files)
+            try
             {
-                CustomModelFormat format = DetectFormatFromPath(file);
-                if (format == CustomModelFormat.Unknown) continue;
+                // 1. Top-level files
+                var files = Directory.GetFiles(CustomKit.ModelsDirectory);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
 
-                var meta = ModelPackageUtil.TryLoadSidecarMetadata(file);
-                var displayName = !CustomKit.IsNullOrWhiteSpace(meta.DisplayName)
-                    ? meta.DisplayName
-                    : ModelPackageUtil.GetModelBaseName(file);
-
-                var sha = ModelPackageUtil.ComputeFileSha256Hex(file);
-                var fileInfo = new FileInfo(file);
-
-                var desc = new CustomModelDescriptor
+                foreach (var file in files)
                 {
-                    ModelId = sha,
-                    Sha256 = sha,
-                    DisplayName = displayName,
-                    Format = format,
-                    Source = CustomModelSource.Local,
-                    LocalPath = file,
-                    FileSizeBytes = fileInfo.Length,
-                    TransformConfig = meta
-                };
+                    CustomModelFormat format = DetectFormatFromPath(file);
+                    if (format == CustomModelFormat.Unknown) continue;
 
-                _localModels.Add(desc);
-                _descriptorsById[desc.ModelId] = desc;
-            }
+                    var meta = ModelPackageUtil.TryLoadSidecarMetadata(file);
+                    var displayName = !CustomKit.IsNullOrWhiteSpace(meta.DisplayName)
+                        ? meta.DisplayName
+                        : ModelPackageUtil.GetModelBaseName(file);
 
-            // 2. Subdirectories containing a .glb or .obj model (and optional textures/MTL/model.json)
-            var dirs = Directory.GetDirectories(CustomKit.ModelsDirectory);
-            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    var sha = ModelPackageUtil.ComputeFileSha256Hex(file);
+                    var fileInfo = new FileInfo(file);
 
-            foreach (var dir in dirs)
-            {
-                var meta = ModelPackageUtil.TryLoadSidecarMetadata(dir);
-                var folderName = Path.GetFileName(dir);
-                var displayName = !CustomKit.IsNullOrWhiteSpace(meta.DisplayName)
-                    ? meta.DisplayName
-                    : folderName;
-
-                var glbCandidates = new List<string>();
-                glbCandidates.AddRange(Directory.GetFiles(dir, "*.glb", SearchOption.AllDirectories));
-                glbCandidates.AddRange(Directory.GetFiles(dir, "*.glb.gz", SearchOption.AllDirectories));
-                if (glbCandidates.Count > 0)
-                {
-                    glbCandidates.Sort(StringComparer.OrdinalIgnoreCase);
-                    var glbPath = glbCandidates[0];
-                    var sha = ModelPackageUtil.ComputeFileSha256Hex(glbPath);
-                    var fileInfo = new FileInfo(glbPath);
-
-                    var glbDesc = new CustomModelDescriptor
+                    var desc = new CustomModelDescriptor
                     {
                         ModelId = sha,
                         Sha256 = sha,
                         DisplayName = displayName,
-                        Format = CustomModelFormat.Glb,
+                        Format = format,
                         Source = CustomModelSource.Local,
-                        LocalPath = glbPath,
+                        LocalPath = file,
                         FileSizeBytes = fileInfo.Length,
                         TransformConfig = meta
                     };
 
-                    _localModels.Add(glbDesc);
-                    _descriptorsById[glbDesc.ModelId] = glbDesc;
-                    continue;
+                    _localModels.Add(desc);
+                    _descriptorsById[desc.ModelId] = desc;
                 }
 
-                var objFiles = Directory.GetFiles(dir, "*.obj", SearchOption.AllDirectories);
-                if (objFiles.Length == 0) continue;
+                // 2. Subdirectories containing a .glb or .obj model (and optional textures/MTL/model.json)
+                var dirs = Directory.GetDirectories(CustomKit.ModelsDirectory);
+                Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
 
-                var zipBytes = ModelPackageUtil.PackDirectoryToZipBytes(dir);
-                var objSha = ModelPackageUtil.ComputeSha256Hex(zipBytes);
-
-                var desc = new CustomModelDescriptor
+                foreach (var dir in dirs)
                 {
-                    ModelId = objSha,
-                    Sha256 = objSha,
-                    DisplayName = displayName,
-                    Format = CustomModelFormat.ObjPackage,
-                    Source = CustomModelSource.Local,
-                    LocalPath = dir,
-                    FileSizeBytes = zipBytes.Length,
-                    TransformConfig = meta
-                };
+                    var meta = ModelPackageUtil.TryLoadSidecarMetadata(dir);
+                    var folderName = Path.GetFileName(dir);
+                    var displayName = !CustomKit.IsNullOrWhiteSpace(meta.DisplayName)
+                        ? meta.DisplayName
+                        : folderName;
 
-                _localModels.Add(desc);
-                _descriptorsById[desc.ModelId] = desc;
+                    var glbCandidates = new List<string>();
+                    glbCandidates.AddRange(Directory.GetFiles(dir, "*.glb", SearchOption.AllDirectories));
+                    glbCandidates.AddRange(Directory.GetFiles(dir, "*.glb.gz", SearchOption.AllDirectories));
+                    if (glbCandidates.Count > 0)
+                    {
+                        glbCandidates.Sort(StringComparer.OrdinalIgnoreCase);
+                        var glbPath = glbCandidates[0];
+                        var sha = ModelPackageUtil.ComputeFileSha256Hex(glbPath);
+                        var fileInfo = new FileInfo(glbPath);
+
+                        var glbDesc = new CustomModelDescriptor
+                        {
+                            ModelId = sha,
+                            Sha256 = sha,
+                            DisplayName = displayName,
+                            Format = CustomModelFormat.Glb,
+                            Source = CustomModelSource.Local,
+                            LocalPath = glbPath,
+                            FileSizeBytes = fileInfo.Length,
+                            TransformConfig = meta
+                        };
+
+                        _localModels.Add(glbDesc);
+                        _descriptorsById[glbDesc.ModelId] = glbDesc;
+                        continue;
+                    }
+
+                    var objFiles = Directory.GetFiles(dir, "*.obj", SearchOption.AllDirectories);
+                    if (objFiles.Length == 0) continue;
+
+                    var zipBytes = ModelPackageUtil.PackDirectoryToZipBytes(dir);
+                    var objSha = ModelPackageUtil.ComputeSha256Hex(zipBytes);
+
+                    var desc = new CustomModelDescriptor
+                    {
+                        ModelId = objSha,
+                        Sha256 = objSha,
+                        DisplayName = displayName,
+                        Format = CustomModelFormat.ObjPackage,
+                        Source = CustomModelSource.Local,
+                        LocalPath = dir,
+                        FileSizeBytes = zipBytes.Length,
+                        TransformConfig = meta
+                    };
+
+                    _localModels.Add(desc);
+                    _descriptorsById[desc.ModelId] = desc;
+                }
+
+                CustomKit.Log($"Scanned local models: found {_localModels.Count} model(s) in {CustomKit.ModelsDirectory}.");
             }
-
-            CustomKit.Log($"Scanned local models: found {_localModels.Count} model(s) in {CustomKit.ModelsDirectory}.");
+            catch (Exception ex)
+            {
+                CustomKit.LogError($"Error scanning local models: {ex.Message}");
+            }
         }
-        catch (Exception ex)
+
+        // Only unload previously cached templates if the file was removed, changed hash/path,
+        // changed sidecar metadata, or is a loose .obj whose external .mtl/textures may have changed.
+        // Keeping unchanged models cached avoids destroying shared meshes on active avatars/turntables!
+        var newLocalById = new Dictionary<string, CustomModelDescriptor>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < _localModels.Count; i++)
         {
-            CustomKit.LogError($"Error scanning local models: {ex.Message}");
+            var cur = _localModels[i];
+            if (cur != null && !CustomKit.IsNullOrWhiteSpace(cur.ModelId))
+            {
+                newLocalById[cur.ModelId] = cur;
+            }
+        }
+
+        var unloadedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in previousLocal)
+        {
+            var prevId = kv.Key;
+            var prevSnap = kv.Value;
+
+            CustomModelDescriptor cur;
+            bool stillPresent = newLocalById.TryGetValue(prevId, out cur);
+            bool unchanged = stillPresent &&
+                             cur.Format != CustomModelFormat.Obj &&
+                             string.Equals(cur.LocalPath ?? string.Empty, prevSnap.LocalPath, StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(SerializeTransformConfig(cur.TransformConfig), prevSnap.ConfigJson, StringComparison.Ordinal);
+
+            if (!unchanged)
+            {
+                UnloadTemplate(prevId);
+                unloadedIds.Add(prevId);
+
+                if (!stillPresent)
+                {
+                    CustomModelDescriptor catalogFallback = null;
+                    for (int c = 0; c < _catalogModels.Count; c++)
+                    {
+                        if (string.Equals(_catalogModels[c].ModelId, prevId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            catalogFallback = _catalogModels[c];
+                            break;
+                        }
+                    }
+
+                    if (catalogFallback != null)
+                    {
+                        _descriptorsById[prevId] = catalogFallback;
+                    }
+                    else
+                    {
+                        _descriptorsById.Remove(prevId);
+                    }
+                }
+            }
+        }
+
+        if (unloadedIds.Count > 0)
+        {
+            CustomModelController.ReloadActiveModelsForUnloadedTemplates(this, unloadedIds);
         }
 
         OnLibraryChanged?.Invoke();
@@ -448,7 +536,8 @@ public class ModelLibrary : MonoBehaviour
         {
             var candidateId = _templateLru[i];
             if (string.Equals(candidateId, protectModelId, StringComparison.OrdinalIgnoreCase) ||
-                (!CustomKit.IsNullOrWhiteSpace(activeLocalId) && string.Equals(candidateId, activeLocalId, StringComparison.OrdinalIgnoreCase)))
+                (!CustomKit.IsNullOrWhiteSpace(activeLocalId) && string.Equals(candidateId, activeLocalId, StringComparison.OrdinalIgnoreCase)) ||
+                CustomModelController.IsModelInUse(candidateId))
             {
                 i++;
                 continue;

@@ -28,8 +28,11 @@ public class ModelSyncService : MonoBehaviour
     private bool _isBatchSyncRunning;
     private bool _isCatalogFetchRunning;
     private bool _isEquipRunning;
-    private bool _restoredSavedModel;
+    private int _restoredForUserId = -1;
     private float _nextPollTime;
+    private string _lastSyncedLocalModelId;
+    private string _lastSyncedServerModelId;
+    private string _lastSyncedServerSha;
 
     public string LastSyncStatus { get; private set; } = "Ready";
     public string LocalEquippedModelId { get; private set; }
@@ -54,10 +57,11 @@ public class ModelSyncService : MonoBehaviour
 
     private void Update()
     {
-        if (!_restoredSavedModel && NetworkedPlayer.Local != null && NetworkedPlayer.Local.UserId > 0)
+        var localUid = GetLocalUserId();
+        if (localUid > 0 && _restoredForUserId != localUid)
         {
-            _restoredSavedModel = true;
-            RestoreLastEquippedModel();
+            _restoredForUserId = localUid;
+            RestoreLastEquippedModelForUser(localUid);
         }
 
         if (Time.unscaledTime >= _nextPollTime)
@@ -96,10 +100,10 @@ public class ModelSyncService : MonoBehaviour
     {
         if (userId <= 0) return;
 
-        if (isLocal && !_restoredSavedModel)
+        if (isLocal && _restoredForUserId != userId)
         {
-            _restoredSavedModel = true;
-            RestoreLastEquippedModel();
+            _restoredForUserId = userId;
+            RestoreLastEquippedModelForUser(userId);
         }
 
         _pendingBatchUserIds.Add(userId);
@@ -197,12 +201,13 @@ public class ModelSyncService : MonoBehaviour
         }
 
         LocalEquippedModelId = descriptor.ModelId;
-        if (CustomKit.LastEquippedModelId != null)
+        var localUserId = GetLocalUserId();
+        if (localUserId > 0)
         {
-            CustomKit.LastEquippedModelId.Value = descriptor.ModelId;
+            CustomKit.SetSavedUserModelId(localUserId, descriptor.ModelId);
+            CustomKit.SaveCurrentFaceSettingsForUser(localUserId);
         }
 
-        var localUserId = GetLocalUserId();
         var localAssignment = new PlayerModelAssignment
         {
             UserId = localUserId,
@@ -237,17 +242,121 @@ public class ModelSyncService : MonoBehaviour
         }
     }
 
+    private static JsonData BuildLoadoutMetadataJson(CustomModelDescriptor descriptor)
+    {
+        var meta = (descriptor?.TransformConfig ?? ModelTransformConfig.Default()).ToJsonData();
+        meta["faceEnabled"] = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
+        meta["faceBlink"] = CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value;
+        var expr = (CustomKit.DefaultExpression != null && !CustomKit.IsNullOrWhiteSpace(CustomKit.DefaultExpression.Value))
+            ? CustomKit.DefaultExpression.Value.Trim().ToLowerInvariant()
+            : "neutral";
+        meta["faceExpression"] = expr;
+        return meta;
+    }
+
+    /// <summary>
+    /// Syncs the local player's saved facial expression/blink/enabled settings to the backend
+    /// without re-uploading the model file.
+    /// </summary>
+    public void SyncLocalFaceSettings(Action<bool, string> onComplete = null)
+    {
+        var desc = GetLocalEquippedDescriptor();
+        var localUserId = GetLocalUserId();
+        if (localUserId > 0)
+        {
+            CustomKit.SaveCurrentFaceSettingsForUser(localUserId);
+        }
+        if (desc == null || localUserId <= 0)
+        {
+            onComplete?.Invoke(true, LastSyncStatus);
+            return;
+        }
+
+        // Keep local assignment cache in sync immediately
+        PlayerModelAssignment existing;
+        if (_assignmentsByUser.TryGetValue(localUserId, out existing) && existing != null)
+        {
+            existing.FaceEnabled = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
+            existing.FaceBlink = CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value;
+            existing.FaceExpression = CustomKit.DefaultExpression != null ? CustomKit.DefaultExpression.Value : "neutral";
+        }
+
+        if (CustomKit.AutoUploadOnEquip != null && !CustomKit.AutoUploadOnEquip.Value)
+        {
+            onComplete?.Invoke(true, LastSyncStatus);
+            return;
+        }
+
+        if (!CustomKit.IsNullOrWhiteSpace(_lastSyncedServerModelId) &&
+            string.Equals(_lastSyncedLocalModelId, desc.ModelId, StringComparison.OrdinalIgnoreCase))
+        {
+            StartCoroutine(UpdateLoadoutMetadataCoroutine(localUserId, desc, _lastSyncedServerModelId, _lastSyncedServerSha ?? _lastSyncedServerModelId, onComplete));
+        }
+        else
+        {
+            StartCoroutine(EquipAndSyncCoroutine(localUserId, desc, onComplete));
+        }
+    }
+
+    private IEnumerator UpdateLoadoutMetadataCoroutine(int userId, CustomModelDescriptor descriptor, string syncModelId, string syncSha, Action<bool, string> onComplete)
+    {
+        while (_isEquipRunning)
+        {
+            yield return new WaitForSeconds(0.1f);
+        }
+        _isEquipRunning = true;
+
+        try
+        {
+            var body = new JsonData();
+            body["userId"] = userId;
+            body["modelId"] = syncModelId;
+            body["sha256"] = syncSha;
+            body["displayName"] = descriptor.DisplayName ?? syncModelId;
+            body["format"] = descriptor.GetFormatWireName();
+            body["metadata"] = BuildLoadoutMetadataJson(descriptor);
+
+            var bodyBytes = Encoding.UTF8.GetBytes(body.ToJson());
+            using (var putReq = new UnityWebRequest(CustomKit.GetApiUrl($"players/{userId}/model"), "PUT"))
+            {
+                putReq.uploadHandler = new UploadHandlerRaw(bodyBytes);
+                putReq.downloadHandler = new DownloadHandlerBuffer();
+                putReq.SetRequestHeader("Content-Type", "application/json");
+                AttachClientAuthHeaders(putReq, userId);
+                yield return putReq.Send();
+
+                if (putReq.isError || putReq.responseCode < 200 || putReq.responseCode >= 300)
+                {
+                    var detail = FormatHttpError(putReq);
+                    var err = $"Face sync failed ({detail}).";
+                    CustomKit.LogDebug(err);
+                    SetStatus(err);
+                    onComplete?.Invoke(false, err);
+                    yield break;
+                }
+            }
+
+            SetStatus($"Synced: {descriptor.DisplayName}");
+            CustomKit.LogDebug($"Synced facial settings for '{descriptor.DisplayName}' (user {userId}).");
+            onComplete?.Invoke(true, LastSyncStatus);
+        }
+        finally
+        {
+            _isEquipRunning = false;
+        }
+    }
+
     public void ClearLocalModel(Action<bool, string> onComplete = null)
     {
         LocalEquippedModelId = null;
-        if (CustomKit.LastEquippedModelId != null)
-        {
-            CustomKit.LastEquippedModelId.Value = string.Empty;
-        }
+        _lastSyncedLocalModelId = null;
+        _lastSyncedServerModelId = null;
+        _lastSyncedServerSha = null;
 
         var localUserId = GetLocalUserId();
         if (localUserId > 0)
         {
+            CustomKit.SetSavedUserModelId(localUserId, string.Empty);
             _assignmentsByUser.Remove(localUserId);
             CustomModelController.RefreshAllForUser(localUserId, null);
             if (CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
@@ -267,19 +376,43 @@ public class ModelSyncService : MonoBehaviour
         }
     }
 
-    private void RestoreLastEquippedModel()
+    private void RestoreLastEquippedModelForUser(int userId)
     {
-        if (CustomKit.LastEquippedModelId == null || CustomKit.IsNullOrWhiteSpace(CustomKit.LastEquippedModelId.Value))
+        if (userId <= 0) return;
+
+        LocalEquippedModelId = null;
+        _lastSyncedLocalModelId = null;
+        _lastSyncedServerModelId = null;
+        _lastSyncedServerSha = null;
+
+        // Restore this account's saved facial settings (or clean defaults if this account hasn't saved on this PC yet)
+        CustomKit.LoadSavedFaceSettingsForUser(userId, resetToDefaultsIfMissing: true);
+
+        string savedId;
+        if (!CustomKit.TryGetSavedUserModelId(userId, out savedId))
         {
+            // Account has never saved a loadout on this PC -> do NOT overwrite with another account's local config;
+            // fetch this account's own synced loadout from the server instead!
+            RequestUserModelSync(userId);
             return;
         }
 
-        var savedId = CustomKit.LastEquippedModelId.Value.Trim();
-        var desc = CustomKitManager.ModelLibrary?.FindByNameOrId(savedId);
+        if (CustomKit.IsNullOrWhiteSpace(savedId))
+        {
+            // Account explicitly chose Vanilla on this PC
+            return;
+        }
+
+        var desc = CustomKitManager.ModelLibrary?.FindByNameOrId(savedId.Trim());
         if (desc != null)
         {
-            CustomKit.LogDebug($"Restoring previously equipped custom model: {desc.DisplayName}");
+            CustomKit.LogDebug($"Restoring previously equipped custom model for user {userId}: {desc.DisplayName}");
             EquipLocalModel(desc, uploadToServer: CustomKit.AutoUploadOnEquip == null || CustomKit.AutoUploadOnEquip.Value);
+        }
+        else
+        {
+            // Saved model isn't in local Models/ folder (e.g. a server catalog model) -> fetch from server
+            RequestUserModelSync(userId);
         }
     }
 
@@ -429,20 +562,11 @@ public class ModelSyncService : MonoBehaviour
 
                     using (var uploadReq = UnityWebRequest.Post(CustomKit.GetApiUrl("models/upload"), form))
                     {
-                        var uploadTicket = TryAttachSteamAuthHeaders(uploadReq, userId);
-                        try
-                        {
-                            yield return uploadReq.Send();
-                        }
-                        finally
-                        {
-                            ReleaseSteamAuthTicket(uploadTicket);
-                        }
+                        AttachClientAuthHeaders(uploadReq, userId);
+                        yield return uploadReq.Send();
                         if (uploadReq.isError || uploadReq.responseCode < 200 || uploadReq.responseCode >= 300)
                         {
-                            var detail = CustomKit.IsNullOrWhiteSpace(uploadReq.error)
-                                ? $"HTTP {uploadReq.responseCode}"
-                                : $"HTTP {uploadReq.responseCode}: {uploadReq.error}";
+                            var detail = FormatHttpError(uploadReq);
                             var err = $"Upload failed ({detail}). Model active locally.";
                             CustomKit.LogDebug(err);
                             SetStatus(err);
@@ -474,7 +598,7 @@ public class ModelSyncService : MonoBehaviour
             body["sha256"] = syncSha;
             body["displayName"] = descriptor.DisplayName ?? syncModelId;
             body["format"] = descriptor.GetFormatWireName();
-            body["metadata"] = (descriptor.TransformConfig ?? ModelTransformConfig.Default()).ToJsonData();
+            body["metadata"] = BuildLoadoutMetadataJson(descriptor);
 
             var bodyBytes = Encoding.UTF8.GetBytes(body.ToJson());
             using (var putReq = new UnityWebRequest(CustomKit.GetApiUrl($"players/{userId}/model"), "PUT"))
@@ -482,21 +606,12 @@ public class ModelSyncService : MonoBehaviour
                 putReq.uploadHandler = new UploadHandlerRaw(bodyBytes);
                 putReq.downloadHandler = new DownloadHandlerBuffer();
                 putReq.SetRequestHeader("Content-Type", "application/json");
-                var putTicket = TryAttachSteamAuthHeaders(putReq, userId);
-                try
-                {
-                    yield return putReq.Send();
-                }
-                finally
-                {
-                    ReleaseSteamAuthTicket(putTicket);
-                }
+                AttachClientAuthHeaders(putReq, userId);
+                yield return putReq.Send();
 
                 if (putReq.isError || putReq.responseCode < 200 || putReq.responseCode >= 300)
                 {
-                    var detail = CustomKit.IsNullOrWhiteSpace(putReq.error)
-                        ? $"HTTP {putReq.responseCode}"
-                        : $"HTTP {putReq.responseCode}: {putReq.error}";
+                    var detail = FormatHttpError(putReq);
                     var err = $"Sync failed ({detail}). Active locally.";
                     CustomKit.LogDebug(err);
                     SetStatus(err);
@@ -504,6 +619,10 @@ public class ModelSyncService : MonoBehaviour
                     yield break;
                 }
             }
+
+            _lastSyncedLocalModelId = descriptor.ModelId;
+            _lastSyncedServerModelId = syncModelId;
+            _lastSyncedServerSha = syncSha;
 
             SetStatus($"Synced: {descriptor.DisplayName}");
             CustomKit.LogDebug($"Synced custom model '{descriptor.DisplayName}' (id={descriptor.ModelId}) for user {userId}.");
@@ -520,15 +639,9 @@ public class ModelSyncService : MonoBehaviour
         SetStatus("Clearing synced model...");
         using (var delReq = UnityWebRequest.Delete(CustomKit.GetApiUrl($"players/{userId}/model")))
         {
-            var delTicket = TryAttachSteamAuthHeaders(delReq, userId);
-            try
-            {
-                yield return delReq.Send();
-            }
-            finally
-            {
-                ReleaseSteamAuthTicket(delTicket);
-            }
+            delReq.downloadHandler = new DownloadHandlerBuffer();
+            AttachClientAuthHeaders(delReq, userId);
+            yield return delReq.Send();
             if (delReq.isError && delReq.responseCode != 404)
             {
                 var err = $"Cleared locally (server sync failed: {delReq.error}).";
@@ -593,15 +706,41 @@ public class ModelSyncService : MonoBehaviour
                                 var assignment = PlayerModelAssignment.FromJson(uid, playersObj[key]);
                                 if (assignment != null && assignment.HasModel)
                                 {
+                                    // If this is the local player on a fresh/shared PC with no saved local entry yet,
+                                    // adopt their own server-synced model and facial settings locally without overwriting the server.
+                                    if (uid == localId && CustomKit.IsNullOrWhiteSpace(LocalEquippedModelId) && !CustomKit.HasSavedUserModelEntry(localId))
+                                    {
+                                        LocalEquippedModelId = assignment.ModelId;
+                                        _lastSyncedLocalModelId = assignment.ModelId;
+                                        _lastSyncedServerModelId = assignment.ModelId;
+                                        _lastSyncedServerSha = assignment.Sha256 ?? assignment.ModelId;
+
+                                        if (assignment.HasFaceMetadata)
+                                        {
+                                            if (assignment.FaceEnabled.HasValue && CustomKit.EnableFacialExpressions != null)
+                                                CustomKit.EnableFacialExpressions.Value = assignment.FaceEnabled.Value;
+                                            if (assignment.FaceBlink.HasValue && CustomKit.EnableAutoBlink != null)
+                                                CustomKit.EnableAutoBlink.Value = assignment.FaceBlink.Value;
+                                            if (!CustomKit.IsNullOrWhiteSpace(assignment.FaceExpression) && CustomKit.DefaultExpression != null)
+                                                CustomKit.DefaultExpression.Value = assignment.FaceExpression.Trim().ToLowerInvariant();
+                                            FacialExpressionController.NotifySettingsChanged();
+                                        }
+                                    }
+
                                     PlayerModelAssignment prev;
-                                    bool changed = !_assignmentsByUser.TryGetValue(uid, out prev) ||
-                                                   prev == null ||
-                                                   !string.Equals(prev.ModelId, assignment.ModelId, StringComparison.OrdinalIgnoreCase);
+                                    bool modelChanged = !_assignmentsByUser.TryGetValue(uid, out prev) ||
+                                                        prev == null ||
+                                                        !string.Equals(prev.ModelId, assignment.ModelId, StringComparison.OrdinalIgnoreCase);
+                                    bool faceChanged = !modelChanged && !assignment.HasSameFaceSettings(prev);
 
                                     _assignmentsByUser[uid] = assignment;
-                                    if (changed)
+                                    if (modelChanged)
                                     {
                                         EnsureModelReadyAndApply(assignment, null);
+                                    }
+                                    else if (faceChanged)
+                                    {
+                                        CustomModelController.RefreshFaceForUser(uid, assignment);
                                     }
                                 }
                             }
@@ -889,53 +1028,67 @@ public class ModelSyncService : MonoBehaviour
         }
     }
 
-    private static AuthTicket TryAttachSteamAuthHeaders(UnityWebRequest req, int userId)
+    private static void AttachClientAuthHeaders(UnityWebRequest req, int userId)
     {
-        if (req == null) return null;
+        if (req == null) return;
         if (userId > 0)
         {
             req.SetRequestHeader("X-Goi-User-Id", userId.ToString());
         }
 
+        if (CustomKit.ClientAuthToken != null && !CustomKit.IsNullOrWhiteSpace(CustomKit.ClientAuthToken.Value))
+        {
+            req.SetRequestHeader("X-CustomKit-Token", CustomKit.ClientAuthToken.Value.Trim());
+        }
+
         try
         {
-            var steam = SteamUserBehaviour.Instance;
-            if (steam == null) return null;
-
-            var ticket = steam.GetAuthTicket();
-            if (ticket != null && ticket.Data != null && ticket.Data.Length > 0)
+            ulong steamId = 0;
+            if (NetworkedPlayer.Local != null && NetworkedPlayer.Local.SteamIdRaw > 0)
             {
-                var sb = new StringBuilder(ticket.Data.Length * 2);
-                for (int i = 0; i < ticket.Data.Length; i++)
-                {
-                    sb.Append(ticket.Data[i].ToString("x2"));
-                }
-                req.SetRequestHeader("X-Steam-Ticket", sb.ToString());
-                return ticket;
+                steamId = NetworkedPlayer.Local.SteamIdRaw;
             }
-        }
-        catch (Exception ex)
-        {
-            CustomKit.LogDebug($"Could not obtain Steam auth session ticket: {ex.Message}");
-        }
-        return null;
-    }
-
-    private static void ReleaseSteamAuthTicket(AuthTicket ticket)
-    {
-        if (ticket == null) return;
-        try
-        {
-            var steam = SteamUserBehaviour.Instance;
-            if (steam != null)
+            else if (SteamUserBehaviour.Instance != null)
             {
-                steam.CancelAuthTicket(ticket);
+                steamId = SteamUserBehaviour.Instance.GetUserId();
+            }
+            if (steamId > 0)
+            {
+                req.SetRequestHeader("X-Steam-Id", steamId.ToString());
             }
         }
         catch
         {
-            // Ignore shutdown/disconnect ticket cleanup errors
+            // Ignore if Steam is not initialized
         }
+    }
+
+    private static string FormatHttpError(UnityWebRequest req)
+    {
+        if (req == null) return "Unknown error";
+        string bodyErr = null;
+        try
+        {
+            var text = req.downloadHandler != null ? req.downloadHandler.text : null;
+            if (!CustomKit.IsNullOrWhiteSpace(text) && text.TrimStart().StartsWith("{"))
+            {
+                var parsed = JsonMapper.ToObject(text);
+                bodyErr = ModelTransformConfig.ReadString(parsed, "error", null)
+                    ?? ModelTransformConfig.ReadString(parsed, "message", null);
+            }
+        }
+        catch
+        {
+            // Ignore non-JSON error body
+        }
+
+        if (!CustomKit.IsNullOrWhiteSpace(bodyErr))
+        {
+            return $"HTTP {req.responseCode}: {bodyErr}";
+        }
+        return CustomKit.IsNullOrWhiteSpace(req.error)
+            ? $"HTTP {req.responseCode}"
+            : $"HTTP {req.responseCode}: {req.error}";
     }
 
     private static void ApplyDescriptorToTargets(int userId, CustomModelDescriptor descriptor, CustomModelController specificController)

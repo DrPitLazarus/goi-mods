@@ -44,7 +44,10 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<int> MaxDownloadSizeMB { get; private set; }
     public static ConfigEntry<float> SyncIntervalSeconds { get; private set; }
     public static ConfigEntry<string> LastEquippedModelId { get; private set; }
+    public static ConfigEntry<string> LastEquippedModelByUser { get; private set; }
+    public static ConfigEntry<string> FaceSettingsByUser { get; private set; }
     public static ConfigEntry<bool> AutoUploadOnEquip { get; private set; }
+    public static ConfigEntry<string> ClientAuthToken { get; private set; }
 
     public static string PluginDirectory { get; private set; }
     public static string ModelsDirectory { get; private set; }
@@ -228,7 +231,43 @@ public class CustomKit : BaseUnityPlugin
             "State",
             "LastEquippedModelId",
             "",
-            "Model ID or local filename last equipped by the local player.");
+            "Legacy single-user equipped model ID (automatically migrated to LastEquippedModelByUser).");
+
+        LastEquippedModelByUser = Config.Bind(
+            "State",
+            "LastEquippedModelByUser",
+            "",
+            "Per-account last equipped model IDs (semicolon-separated 'userId=modelId') so multiple accounts sharing a PC keep separate loadouts.");
+
+        FaceSettingsByUser = Config.Bind(
+            "State",
+            "FaceSettingsByUser",
+            "",
+            "Per-account facial expression settings (semicolon-separated 'userId=enabled,blink,expression').");
+
+        ClientAuthToken = Config.Bind(
+            "State",
+            "ClientAuthToken",
+            "",
+            "Auto-generated per-client secret token used to bind your GoI userId on the CustomKit server so other users cannot overwrite your loadout. Do not share.");
+
+        EnsureClientAuthToken();
+    }
+
+    private static void EnsureClientAuthToken()
+    {
+        if (ClientAuthToken == null) return;
+        if (!IsNullOrWhiteSpace(ClientAuthToken.Value) && ClientAuthToken.Value.Trim().Length >= 32) return;
+
+        var bytes = new byte[32];
+        var rng = new System.Security.Cryptography.RNGCryptoServiceProvider();
+        rng.GetBytes(bytes);
+        var sb = new System.Text.StringBuilder(64);
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            sb.Append(bytes[i].ToString("x2"));
+        }
+        ClientAuthToken.Value = sb.ToString();
     }
 
     public static bool IsDebugLoggingEnabled => EnableDebugLogging != null && EnableDebugLogging.Value;
@@ -386,6 +425,129 @@ public class CustomKit : BaseUnityPlugin
 
         var globalMode = ModelShading != null ? NormalizeShadingMode(ModelShading.Value) : null;
         return globalMode ?? "Unlit";
+    }
+
+    private static Dictionary<int, string> ParseUserStringMap(string raw)
+    {
+        var map = new Dictionary<int, string>();
+        if (IsNullOrWhiteSpace(raw)) return map;
+
+        var entries = raw.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var entry = entries[i].Trim();
+            int eq = entry.IndexOf('=');
+            if (eq <= 0) continue;
+            int uid;
+            if (!int.TryParse(entry.Substring(0, eq).Trim(), out uid) || uid <= 0) continue;
+            var val = eq + 1 < entry.Length ? entry.Substring(eq + 1).Trim() : string.Empty;
+            map[uid] = val;
+        }
+        return map;
+    }
+
+    private static string SerializeUserStringMap(Dictionary<int, string> map)
+    {
+        var keys = new List<int>(map.Keys);
+        keys.Sort();
+        var parts = new List<string>(keys.Count);
+        for (int i = 0; i < keys.Count; i++)
+        {
+            int uid = keys[i];
+            parts.Add($"{uid}={map[uid] ?? string.Empty}");
+        }
+        return string.Join(";", parts.ToArray());
+    }
+
+    public static bool HasSavedUserModelEntry(int userId)
+    {
+        if (userId <= 0 || LastEquippedModelByUser == null) return false;
+        var map = ParseUserStringMap(LastEquippedModelByUser.Value);
+        return map.ContainsKey(userId);
+    }
+
+    public static bool TryGetSavedUserModelId(int userId, out string modelId)
+    {
+        modelId = null;
+        if (userId <= 0) return false;
+
+        var map = ParseUserStringMap(LastEquippedModelByUser != null ? LastEquippedModelByUser.Value : null);
+        if (map.TryGetValue(userId, out modelId))
+        {
+            return true;
+        }
+
+        // One-time migration from legacy single-user LastEquippedModelId (only if no per-user entries exist yet)
+        if (map.Count == 0 && LastEquippedModelId != null && !IsNullOrWhiteSpace(LastEquippedModelId.Value))
+        {
+            modelId = LastEquippedModelId.Value.Trim();
+            SetSavedUserModelId(userId, modelId);
+            SaveCurrentFaceSettingsForUser(userId);
+            LastEquippedModelId.Value = string.Empty;
+            return true;
+        }
+
+        return false;
+    }
+
+    public static void SetSavedUserModelId(int userId, string modelId)
+    {
+        if (userId <= 0 || LastEquippedModelByUser == null) return;
+        var map = ParseUserStringMap(LastEquippedModelByUser.Value);
+        map[userId] = (modelId ?? string.Empty).Trim();
+        LastEquippedModelByUser.Value = SerializeUserStringMap(map);
+
+        if (LastEquippedModelId != null && !IsNullOrWhiteSpace(LastEquippedModelId.Value))
+        {
+            LastEquippedModelId.Value = string.Empty;
+        }
+    }
+
+    public static void SaveCurrentFaceSettingsForUser(int userId)
+    {
+        if (userId <= 0 || FaceSettingsByUser == null) return;
+        bool faceOn = EnableFacialExpressions == null || EnableFacialExpressions.Value;
+        bool blinkOn = EnableAutoBlink == null || EnableAutoBlink.Value;
+        var expr = (DefaultExpression != null && !IsNullOrWhiteSpace(DefaultExpression.Value))
+            ? DefaultExpression.Value.Trim().ToLowerInvariant()
+            : "neutral";
+
+        var map = ParseUserStringMap(FaceSettingsByUser.Value);
+        map[userId] = $"{(faceOn ? "1" : "0")},{(blinkOn ? "1" : "0")},{expr}";
+        FaceSettingsByUser.Value = SerializeUserStringMap(map);
+    }
+
+    public static bool LoadSavedFaceSettingsForUser(int userId, bool resetToDefaultsIfMissing = true)
+    {
+        if (userId <= 0) return false;
+
+        var map = ParseUserStringMap(FaceSettingsByUser != null ? FaceSettingsByUser.Value : null);
+        string raw;
+        if (map.TryGetValue(userId, out raw) && !IsNullOrWhiteSpace(raw))
+        {
+            var parts = raw.Split(',');
+            if (parts.Length >= 3)
+            {
+                if (EnableFacialExpressions != null) EnableFacialExpressions.Value = parts[0].Trim() != "0";
+                if (EnableAutoBlink != null) EnableAutoBlink.Value = parts[1].Trim() != "0";
+                if (DefaultExpression != null)
+                {
+                    var expr = parts[2].Trim().ToLowerInvariant();
+                    DefaultExpression.Value = IsNullOrWhiteSpace(expr) ? "neutral" : expr;
+                }
+                FacialExpressionController.NotifySettingsChanged();
+                return true;
+            }
+        }
+
+        if (resetToDefaultsIfMissing)
+        {
+            if (EnableFacialExpressions != null) EnableFacialExpressions.Value = true;
+            if (EnableAutoBlink != null) EnableAutoBlink.Value = true;
+            if (DefaultExpression != null) DefaultExpression.Value = "neutral";
+            FacialExpressionController.NotifySettingsChanged();
+        }
+        return false;
     }
 }
 

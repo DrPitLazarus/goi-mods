@@ -257,8 +257,14 @@ public class SkeletonRetargeter : MonoBehaviour
 
     public int MappedBoneCount => _mappings.Count;
     public bool UsedBindPoses { get; private set; }
+    public int RetargetedFrameCount { get; private set; }
     public float CustomHeadBindHeight { get; private set; } = -1f;
     public float GoiHeadBindHeight { get; private set; } = 1.62f;
+
+    public void ResetRetargetedFrameCount()
+    {
+        RetargetedFrameCount = 0;
+    }
 
     public bool Initialize(PlayerRig playerRig, GameObject customInstance, ModelTransformConfig config)
     {
@@ -269,6 +275,7 @@ public class SkeletonRetargeter : MonoBehaviour
         _customRoot = customInstance != null ? customInstance.transform : null;
         _mappings.Clear();
         UsedBindPoses = false;
+        RetargetedFrameCount = 0;
         _goiRightHand = null;
         _customRightHand = null;
         _goiLeftHand = null;
@@ -1279,6 +1286,8 @@ public class SkeletonRetargeter : MonoBehaviour
         {
             _facialController.StepExpressions(Time.deltaTime);
         }
+
+        RetargetedFrameCount++;
 
         // Shift ONLY the instantiated equipmentPrefab child (never PlayerEquipment itself!) so GoI's layered/additive
         // tool swing animations on Spanner/Pipe Wrench/DynaBuff/Fire Ext never accumulate drift or float away!

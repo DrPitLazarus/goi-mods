@@ -249,15 +249,12 @@ CREATE TABLE customkit_player_loadouts (
 
 ## Security, Steam Auth, & Coolify Deployment Notes
 
-- **Seamless Steam Auth (`X-Steam-Ticket`)**:
-  - All mutating requests (`POST /models/upload`, `PUT /players/{userId}/model`, `DELETE /players/{userId}/model`) automatically attach:
-    - `X-Steam-Ticket`: lowercase hex Steam Auth Session Ticket from `SteamUserBehaviour.Instance.GetAuthTicket()` (cancelled by the client once the HTTP request completes).
-    - `X-Goi-User-Id`: uploader's GoI `userId`.
-  - Verify server-side via Valve's Steam Web API:
-    ```
-    GET https://api.steampowered.com/ISteamUserAuth/AuthenticateUserTicket/v1/?key=<STEAM_WEB_API_KEY>&appid=209080&ticket=<X-Steam-Ticket>
-    ```
-  - On first valid request for a `userId`, bind `customkit_player_loadouts.steam_id` to Valve's verified `response.params.steamid` (and reject subsequent writes if `steam_id` does not match). Cache verified tickets briefly (e.g., 60s) if desired.
+- **Seamless Client Ownership Auth (`X-CustomKit-Token` + `X-Steam-Id`)**:
+  - Valve's `ISteamUserAuth/AuthenticateUserTicket` requires a Steamworks **Publisher** Web API key (owned by the game developer), so CustomKit uses a zero-config Trust-On-First-Use (TOFU) client secret instead:
+    - On first launch, CustomKit auto-generates a 32-byte random `ClientAuthToken` in `CustomKit.cfg` and attaches `X-CustomKit-Token`, `X-Goi-User-Id`, and `X-Steam-Id` on all mutating requests (`POST /models/upload`, `PUT /players/{userId}/model`, `DELETE /players/{userId}/model`).
+    - On first authenticated write for a `userId`, the server stores `SHA-256(X-CustomKit-Token)` in `customkit_player_loadout.auth_token_hash` and rejects any subsequent writes from other clients with `403`.
+    - When a standard `STEAM_API_KEY` is configured, the server also validates `X-Steam-Id` via `ISteamUser/GetPlayerSummaries/v2/` (cached 24h) and checks `customkit_banned_steam`.
+    - Admin endpoint supports `{ "action": "resetUserToken", "userId": ... }` if a player reinstalls/wipes `CustomKit.cfg`.
 - **Upload Validation & Abuse Protection**:
   - Enforce `10 MB` max upload size (matching client `MaxDownloadSizeMB`; `BODY_SIZE_LIMIT=50M` in Coolify gives ample headroom).
   - Restrict public uploads to `"glb"` (and optionally `"obj"` / `"obj_zip"`); keep `"assetbundle"` admin-only.

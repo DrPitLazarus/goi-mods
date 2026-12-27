@@ -316,6 +316,20 @@ public class PlayerModelAssignment
     public string UpdatedAt { get; set; }
     public ModelTransformConfig TransformConfig { get; set; } = ModelTransformConfig.Default();
 
+    // Synced per-player facial expression settings from customkit_player_loadout.metadata
+    public string FaceExpression { get; set; }
+    public bool? FaceEnabled { get; set; }
+    public bool? FaceBlink { get; set; }
+    public bool HasFaceMetadata => !CustomKit.IsNullOrWhiteSpace(FaceExpression) || FaceEnabled.HasValue || FaceBlink.HasValue;
+
+    public bool HasSameFaceSettings(PlayerModelAssignment other)
+    {
+        if (other == null) return false;
+        return string.Equals(FaceExpression ?? string.Empty, other.FaceExpression ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
+               FaceEnabled == other.FaceEnabled &&
+               FaceBlink == other.FaceBlink;
+    }
+
     public bool HasModel => !CustomKit.IsNullOrWhiteSpace(ModelId);
 
     public CustomModelDescriptor ToDescriptor(string localPath)
@@ -355,7 +369,17 @@ public class PlayerModelAssignment
 
         if (ModelTransformConfig.HasKey(data, "metadata") && data["metadata"] != null && data["metadata"].IsObject)
         {
-            assignment.TransformConfig = ModelTransformConfig.FromJson(data["metadata"]);
+            var meta = data["metadata"];
+            assignment.TransformConfig = ModelTransformConfig.FromJson(meta);
+            assignment.FaceExpression = ModelTransformConfig.ReadString(meta, "faceExpression", null);
+            if (ModelTransformConfig.HasKey(meta, "faceEnabled"))
+            {
+                assignment.FaceEnabled = ModelTransformConfig.ReadBool(meta, "faceEnabled", true);
+            }
+            if (ModelTransformConfig.HasKey(meta, "faceBlink"))
+            {
+                assignment.FaceBlink = ModelTransformConfig.ReadBool(meta, "faceBlink", true);
+            }
         }
 
         return assignment;

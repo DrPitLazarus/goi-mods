@@ -1,6 +1,7 @@
 using HarmonyLib;
 using Muse.Goi2.Entity;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
@@ -154,6 +155,56 @@ public class CustomModelController : MonoBehaviour
         }
     }
 
+    public static void RefreshFaceForUser(int userId, PlayerModelAssignment assignment)
+    {
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl == null)
+            {
+                ActiveControllers.RemoveAt(i);
+                continue;
+            }
+
+            if (ctrl.BoundUserId == userId)
+            {
+                ctrl.ApplySyncedFaceState(assignment);
+            }
+        }
+    }
+
+    public void ApplySyncedFaceState(PlayerModelAssignment assignment = null)
+    {
+        if (_customInstance == null || IsPreviewAvatar || IsLocalPlayerController || IsAiPreviewController)
+        {
+            return;
+        }
+
+        var face = _customInstance.GetComponent<FacialExpressionController>();
+        if (face == null) return;
+
+        if (assignment == null && BoundUserId > 0)
+        {
+            assignment = CustomKitManager.SyncService?.GetAssignment(BoundUserId);
+        }
+
+        if (assignment == null || !assignment.HasFaceMetadata)
+        {
+            face.ClearRemoteSyncedFace();
+            return;
+        }
+
+        bool faceEnabled = assignment.FaceEnabled ?? true;
+        bool blinkEnabled = assignment.FaceBlink ?? true;
+        FacialExpressionController.ExpressionPreset preset = FacialExpressionController.ExpressionPreset.Neutral;
+        if (!CustomKit.IsNullOrWhiteSpace(assignment.FaceExpression))
+        {
+            FacialExpressionController.TryParsePreset(assignment.FaceExpression, out preset);
+        }
+
+        face.SetRemoteSyncedFace(faceEnabled, blinkEnabled, preset);
+    }
+
     public bool IsLocalPlayerController
     {
         get
@@ -211,6 +262,69 @@ public class CustomModelController : MonoBehaviour
         }
     }
 
+    public static bool IsModelInUse(string modelId)
+    {
+        if (CustomKit.IsNullOrWhiteSpace(modelId)) return false;
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl == null)
+            {
+                ActiveControllers.RemoveAt(i);
+                continue;
+            }
+            if (ctrl._activeDescriptor != null &&
+                string.Equals(ctrl._activeDescriptor.ModelId, modelId, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Rebuilds active controllers whose loaded template assets were unloaded during a local library rescan
+    /// (for example when a model file or its sidecar .json was edited or deleted on disk).
+    /// </summary>
+    public static void ReloadActiveModelsForUnloadedTemplates(ModelLibrary library, ICollection<string> unloadedModelIds)
+    {
+        if (unloadedModelIds == null || unloadedModelIds.Count == 0) return;
+
+        for (int i = ActiveControllers.Count - 1; i >= 0; i--)
+        {
+            var ctrl = ActiveControllers[i];
+            if (ctrl == null)
+            {
+                ActiveControllers.RemoveAt(i);
+                continue;
+            }
+
+            if (ctrl._activeDescriptor == null) continue;
+            var oldDesc = ctrl._activeDescriptor;
+            if (!unloadedModelIds.Contains(oldDesc.ModelId)) continue;
+
+            CustomModelDescriptor freshDesc = null;
+            if (library != null)
+            {
+                freshDesc = library.GetDescriptor(oldDesc.ModelId);
+                if (freshDesc == null && !CustomKit.IsNullOrWhiteSpace(oldDesc.DisplayName))
+                {
+                    freshDesc = library.FindByNameOrId(oldDesc.DisplayName);
+                }
+            }
+
+            if (freshDesc != null)
+            {
+                ctrl.ClearCustomModel(clearPending: false);
+                ctrl.ApplyModel(freshDesc);
+            }
+            else if (oldDesc.Source == CustomModelSource.Local)
+            {
+                ctrl.ClearCustomModel(clearPending: true);
+            }
+        }
+    }
+
     public static void ClearPreviewPoolForModel(string modelId)
     {
         for (int i = ActiveControllers.Count - 1; i >= 0; i--)
@@ -247,6 +361,17 @@ public class CustomModelController : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (_pendingPoseReveal && _customInstance != null)
+        {
+            var retargeter = _customInstance.GetComponent<SkeletonRetargeter>();
+            bool poseReady = retargeter == null || retargeter.RetargetedFrameCount >= 1;
+            if (poseReady && Time.frameCount >= _minRevealFrame)
+            {
+                _pendingPoseReveal = false;
+                SyncVisibilityAndLayer();
+            }
+        }
+
         if (_customAnimator == null || !_hasSpeedParam || PlayerGraphics == null || PlayerGraphics.Player == null)
         {
             return;
@@ -260,6 +385,23 @@ public class CustomModelController : MonoBehaviour
         catch
         {
             _hasSpeedParam = false;
+        }
+    }
+
+    /// <summary>
+    /// Temporarily keeps custom renderers hidden for a few frames during screen transitions
+    /// (e.g. entering Character Customization while GoI's ZoomCameraOut moves the camera off-center
+    /// and the rig's initial pose settles) so the model appears cleanly in its final spot and pose.
+    /// </summary>
+    public void DeferRevealForTransition(int frames = 4)
+    {
+        _pendingPoseReveal = true;
+        _minRevealFrame = Mathf.Max(_minRevealFrame, Time.frameCount + Mathf.Max(1, frames));
+        if (_customInstance != null)
+        {
+            var retargeter = _customInstance.GetComponent<SkeletonRetargeter>();
+            if (retargeter != null) retargeter.ResetRetargetedFrameCount();
+            SyncVisibilityAndLayer();
         }
     }
 
@@ -302,9 +444,12 @@ public class CustomModelController : MonoBehaviour
     public void ClearCustomModel(bool clearPending = true)
     {
         _loadGeneration++;
+        _waitingForBindPoses = false;
+        _bindPoseWaitTimedOut = false;
         if (clearPending)
         {
             _activeDescriptor = null;
+            _pendingPoseReveal = false;
         }
 
         if (!clearPending)
@@ -328,6 +473,7 @@ public class CustomModelController : MonoBehaviour
 
     internal void OnRigLoaded()
     {
+        _bindPoseWaitTimedOut = false;
         if (_activeDescriptor != null && ShouldRenderCustomModel())
         {
             RebuildInstance();
@@ -336,6 +482,17 @@ public class CustomModelController : MonoBehaviour
 
     internal void OnVanillaAssetLoaded()
     {
+        if (_waitingForBindPoses && _activeDescriptor != null && ShouldRenderCustomModel())
+        {
+            SuppressVanillaRenderers();
+            if (HasRigBindPoses(PlayerGraphics?.playerRig))
+            {
+                _waitingForBindPoses = false;
+                RebuildInstance();
+            }
+            return;
+        }
+
         if (HasActiveCustomModel)
         {
             // If SkeletonRetargeter initialized before GoI's body mesh bindposes finished loading,
@@ -343,12 +500,7 @@ public class CustomModelController : MonoBehaviour
             var retargeter = _customInstance != null ? _customInstance.GetComponent<SkeletonRetargeter>() : null;
             if (retargeter != null &&
                 !retargeter.UsedBindPoses &&
-                PlayerGraphics != null &&
-                PlayerGraphics.playerRig != null &&
-                PlayerGraphics.playerRig.body != null &&
-                PlayerGraphics.playerRig.body.sharedMesh != null &&
-                PlayerGraphics.playerRig.body.sharedMesh.bindposes != null &&
-                PlayerGraphics.playerRig.body.sharedMesh.bindposes.Length > 0)
+                HasRigBindPoses(PlayerGraphics?.playerRig))
             {
                 RebuildInstance();
                 return;
@@ -384,6 +536,39 @@ public class CustomModelController : MonoBehaviour
     private PlayerRig _previewPoolRig;
     private string _activeInstanceModelId;
     private int _loadGeneration;
+    private bool _waitingForBindPoses;
+    private bool _bindPoseWaitTimedOut;
+    private bool _pendingPoseReveal;
+    private int _minRevealFrame;
+
+    private static bool HasRigBindPoses(PlayerRig rig)
+    {
+        return rig != null &&
+               rig.body != null &&
+               rig.body.sharedMesh != null &&
+               rig.body.sharedMesh.bindposes != null &&
+               rig.body.sharedMesh.bindposes.Length > 0;
+    }
+
+    private static bool NeedsRigBindPoses(CustomModelDescriptor descriptor)
+    {
+        if (descriptor == null) return false;
+        var config = descriptor.TransformConfig ?? ModelTransformConfig.Default();
+        if (!config.RebindSkeleton) return false;
+        return descriptor.Format == CustomModelFormat.Glb || descriptor.Format == CustomModelFormat.AssetBundle;
+    }
+
+    private IEnumerator WaitForBindPosesFallbackCoroutine(int expectedGen)
+    {
+        yield return new WaitForSeconds(1.5f);
+        if (this == null || _loadGeneration != expectedGen || !_waitingForBindPoses) yield break;
+        _waitingForBindPoses = false;
+        _bindPoseWaitTimedOut = true;
+        if (_activeDescriptor != null && ShouldRenderCustomModel())
+        {
+            RebuildInstance();
+        }
+    }
 
     private void RebuildInstance()
     {
@@ -391,12 +576,14 @@ public class CustomModelController : MonoBehaviour
 
         if (_activeDescriptor == null || PlayerGraphics == null || PlayerGraphics.playerRig == null)
         {
+            _waitingForBindPoses = false;
             DestroyCustomInstance();
             return;
         }
 
         if (CustomKitManager.ModelLibrary == null)
         {
+            _waitingForBindPoses = false;
             DestroyCustomInstance();
             return;
         }
@@ -406,6 +593,27 @@ public class CustomModelController : MonoBehaviour
         {
             DestroyPreviewPool();
         }
+
+        // Wait for GoI's body mesh bindposes to finish loading before instantiating a retargeted model
+        // so it never appears briefly in A-pose before snapping to the live pose.
+        if (NeedsRigBindPoses(_activeDescriptor) && !HasRigBindPoses(currentRig) && !_bindPoseWaitTimedOut)
+        {
+            _waitingForBindPoses = true;
+            DestroyCustomInstance();
+            SuppressVanillaRenderers();
+
+            // Pre-warm the GLB template in the background so instantiation is instant once OnBodyLoaded fires
+            if (_activeDescriptor.Format == CustomModelFormat.Glb &&
+                CustomKitManager.ModelLibrary.TryGetCachedTemplate(_activeDescriptor.ModelId) == null)
+            {
+                CustomKitManager.ModelLibrary.GetOrLoadTemplateAsync(_activeDescriptor, null);
+            }
+
+            StartCoroutine(WaitForBindPosesFallbackCoroutine(myGen));
+            return;
+        }
+
+        _waitingForBindPoses = false;
 
         // Ultra-fast path (<0.2ms!): reuse already-built inactive instance on the customization turntable!
         if (IsPreviewAvatar && TryActivateFromPreviewPool(_activeDescriptor.ModelId, currentRig))
@@ -540,8 +748,17 @@ public class CustomModelController : MonoBehaviour
         _customRenderers = _customInstance.GetComponentsInChildren<Renderer>(true);
         _customInstance.SetActive(true);
 
+        // Keep renderers hidden until SkeletonRetargeter has applied at least one pose pass
+        // (and any screen-transition camera delay has elapsed) so the model never flashes in A-pose.
+        if (reboundSkeleton && _customInstance.GetComponent<SkeletonRetargeter>() != null)
+        {
+            _pendingPoseReveal = true;
+            _minRevealFrame = Mathf.Max(_minRevealFrame, Time.frameCount + 1);
+        }
+
         SuppressVanillaRenderers();
         SyncVisibilityAndLayer();
+        ApplySyncedFaceState();
         OnModelChanged?.Invoke(this);
     }
 
@@ -572,8 +789,17 @@ public class CustomModelController : MonoBehaviour
         _hasSpeedParam = HasFloatParameter(_customAnimator, "Speed");
         _customInstance.SetActive(true);
 
+        var pooledRetargeter = _customInstance.GetComponent<SkeletonRetargeter>();
+        if (pooledRetargeter != null)
+        {
+            pooledRetargeter.ResetRetargetedFrameCount();
+            _pendingPoseReveal = true;
+            _minRevealFrame = Mathf.Max(_minRevealFrame, Time.frameCount + 1);
+        }
+
         SuppressVanillaRenderers();
         SyncVisibilityAndLayer();
+        ApplySyncedFaceState();
         OnModelChanged?.Invoke(this);
         return true;
     }
@@ -743,7 +969,7 @@ public class CustomModelController : MonoBehaviour
                                   PlayerGraphics.firstPerson &&
                                   (CustomKit.HideLocalModelInFirstPerson == null || CustomKit.HideLocalModelInFirstPerson.Value);
 
-        bool shouldShow = IsPreviewAvatar || (_lastVanillaRendered && !hideForFirstPerson);
+        bool shouldShow = !_pendingPoseReveal && (IsPreviewAvatar || (_lastVanillaRendered && !hideForFirstPerson));
 
         int targetLayer = LayerMask.NameToLayer("Default");
         if (IsPreviewAvatar && PlayerGraphics.gameObject.layer != 0)

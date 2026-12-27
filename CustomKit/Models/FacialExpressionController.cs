@@ -146,6 +146,12 @@ public class FacialExpressionController : MonoBehaviour
     private bool _previewBlinkEnabled = true;
     private ExpressionPreset _previewPreset = ExpressionPreset.Neutral;
 
+    // Synced facial state received from the backend for remote players
+    private bool _hasRemoteSyncedFace;
+    private bool _remoteFaceEnabled = true;
+    private bool _remoteBlinkEnabled = true;
+    private ExpressionPreset _remotePreset = ExpressionPreset.Neutral;
+
     // Organic auto-blink timer
     private float _nextBlinkTime;
     private float _blinkTimer = -1f;
@@ -247,6 +253,22 @@ public class FacialExpressionController : MonoBehaviour
         _hasPreviewOverride = false;
     }
 
+    /// <summary>
+    /// Applies a remote player's synced facial expression settings fetched from the backend.
+    /// </summary>
+    public void SetRemoteSyncedFace(bool faceEnabled, bool blinkEnabled, ExpressionPreset preset)
+    {
+        _hasRemoteSyncedFace = true;
+        _remoteFaceEnabled = faceEnabled;
+        _remoteBlinkEnabled = blinkEnabled;
+        _remotePreset = preset;
+    }
+
+    public void ClearRemoteSyncedFace()
+    {
+        _hasRemoteSyncedFace = false;
+    }
+
     public int Initialize(
         PlayerRig playerRig,
         PlayerGraphics playerGraphics,
@@ -305,9 +327,21 @@ public class FacialExpressionController : MonoBehaviour
     {
         if (!HasFacialRig || _customRoot == null) return;
 
-        bool enabledNow = _hasPreviewOverride
-            ? _previewFaceEnabled
-            : (CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value);
+        bool isLocalOrPreview = IsLocalOrPreviewAvatar();
+        bool enabledNow;
+        if (_hasPreviewOverride)
+        {
+            enabledNow = _previewFaceEnabled;
+        }
+        else if (!isLocalOrPreview && _hasRemoteSyncedFace)
+        {
+            enabledNow = _remoteFaceEnabled;
+        }
+        else
+        {
+            enabledNow = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
+        }
+
         if (!enabledNow)
         {
             if (_wasEnabled)
@@ -328,7 +362,7 @@ public class FacialExpressionController : MonoBehaviour
 
         float dt = Mathf.Clamp(deltaTime, 0.001f, 0.05f);
 
-        // Determine active expression preset (preview override -> explicit override -> local config)
+        // Determine active expression preset (preview override -> explicit override -> local config / remote synced)
         ExpressionPreset activePreset = ExpressionPreset.Neutral;
         if (_hasPreviewOverride)
         {
@@ -338,9 +372,13 @@ public class FacialExpressionController : MonoBehaviour
         {
             activePreset = _overridePreset;
         }
-        else if (IsLocalOrPreviewAvatar() && CustomKit.DefaultExpression != null)
+        else if (isLocalOrPreview && CustomKit.DefaultExpression != null)
         {
             TryParsePreset(CustomKit.DefaultExpression.Value, out activePreset);
+        }
+        else if (!isLocalOrPreview && _hasRemoteSyncedFace)
+        {
+            activePreset = _remotePreset;
         }
 
         ExpressionWeights target = GetPresetWeights(activePreset);
@@ -360,9 +398,19 @@ public class FacialExpressionController : MonoBehaviour
 
         // Organic procedural auto-blink (runs smoothly unless the active preset already closes/squints eyes)
         float procBlink = 0f;
-        bool blinkConfigOn = _hasPreviewOverride
-            ? _previewBlinkEnabled
-            : (CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value);
+        bool blinkConfigOn;
+        if (_hasPreviewOverride)
+        {
+            blinkConfigOn = _previewBlinkEnabled;
+        }
+        else if (!isLocalOrPreview && _hasRemoteSyncedFace)
+        {
+            blinkConfigOn = _remoteBlinkEnabled;
+        }
+        else
+        {
+            blinkConfigOn = CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value;
+        }
         bool allowAutoBlink = blinkConfigOn &&
                               target.HappyEyes < 0.5f &&
                               target.BlinkL < 0.4f &&

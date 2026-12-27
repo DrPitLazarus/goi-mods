@@ -895,11 +895,14 @@ public class CustomModelTabView : MonoBehaviour
     {
         if (!HasPendingChanges) return;
 
+        bool faceSaved = _hasPendingFaceChange;
         if (_hasPendingFaceChange)
         {
             if (CustomKit.EnableFacialExpressions != null) CustomKit.EnableFacialExpressions.Value = _pendingFaceEnabled;
             if (CustomKit.EnableAutoBlink != null) CustomKit.EnableAutoBlink.Value = _pendingBlink;
             if (CustomKit.DefaultExpression != null) CustomKit.DefaultExpression.Value = _pendingExpression.ToString().ToLowerInvariant();
+            var localId = CustomKitManager.SyncService != null ? CustomKitManager.SyncService.GetLocalUserId() : -1;
+            if (localId > 0) CustomKit.SaveCurrentFaceSettingsForUser(localId);
             _hasPendingFaceChange = false;
             ApplyPendingFacePreviewToTurntable();
             FacialExpressionController.NotifySettingsChanged();
@@ -928,6 +931,13 @@ public class CustomModelTabView : MonoBehaviour
                     UpdateStatusText();
                 });
             }
+        }
+        else if (faceSaved && CustomKitManager.SyncService != null)
+        {
+            CustomKitManager.SyncService.SyncLocalFaceSettings((ok, msg) =>
+            {
+                UpdateStatusText();
+            });
         }
 
         if (_screen != null)
@@ -962,6 +972,11 @@ public class CustomModelTabView : MonoBehaviour
     {
         SubscribeEvents();
         DiscardPendingChangesAndRestore(restoreTurntable: false);
+        if (_screen != null && _screen.graphics != null)
+        {
+            var ctrl = CustomModelController.GetOrAdd(_screen.graphics);
+            ctrl.DeferRevealForTransition(frames: 4);
+        }
         ApplyPreviewAvatarModel();
     }
 
@@ -972,9 +987,27 @@ public class CustomModelTabView : MonoBehaviour
 
     private void OnRefreshClicked()
     {
+        var pendingId = _pendingModel?.ModelId;
+        var pendingName = _pendingModel?.DisplayName;
+
         CustomKitManager.ModelLibrary?.ScanLocalModels();
         CustomKitManager.SyncService?.RefreshCatalog();
         CustomKitManager.SyncService?.PollOnlinePlayers();
+
+        if (_hasPendingModelChange && _pendingModel != null && CustomKitManager.ModelLibrary != null)
+        {
+            var refreshed = CustomKitManager.ModelLibrary.GetDescriptor(pendingId)
+                            ?? (!CustomKit.IsNullOrWhiteSpace(pendingName)
+                                ? CustomKitManager.ModelLibrary.FindByNameOrId(pendingName)
+                                : null);
+            _pendingModel = refreshed;
+            if (refreshed == null)
+            {
+                _hasPendingModelChange = !IsSameAsSavedModel(null);
+            }
+        }
+
+        ApplyPendingFacePreviewToTurntable();
         RebuildModelButtons();
         UpdateStatusText();
     }
@@ -1171,6 +1204,11 @@ internal static class CustomizationScreenPatches
         if (tabView != null)
         {
             tabView.DiscardPendingChangesAndRestore(restoreTurntable: false);
+            if (__instance.graphics != null)
+            {
+                var ctrl = CustomModelController.GetOrAdd(__instance.graphics);
+                ctrl.DeferRevealForTransition(frames: 4);
+            }
             tabView.ApplyPreviewAvatarModel();
         }
     }
