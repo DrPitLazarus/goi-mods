@@ -355,7 +355,7 @@ public class ModelSyncService : MonoBehaviour
                     syncModelId = sha;
                 }
 
-                var maxBytes = (long)(CustomKit.MaxDownloadSizeMB != null ? CustomKit.MaxDownloadSizeMB.Value : 25) * 1024L * 1024L;
+                var maxBytes = (long)(CustomKit.MaxDownloadSizeMB != null ? CustomKit.MaxDownloadSizeMB.Value : 10) * 1024L * 1024L;
                 long knownSize = payload != null ? payload.Length : descriptor.FileSizeBytes;
                 if (knownSize > maxBytes)
                 {
@@ -715,7 +715,7 @@ public class ModelSyncService : MonoBehaviour
 
         try
         {
-            var maxBytes = (long)(CustomKit.MaxDownloadSizeMB != null ? CustomKit.MaxDownloadSizeMB.Value : 25) * 1024L * 1024L;
+            var maxBytes = (long)(CustomKit.MaxDownloadSizeMB != null ? CustomKit.MaxDownloadSizeMB.Value : 10) * 1024L * 1024L;
             if (assignment.FileSizeBytes > maxBytes)
             {
                 CustomKit.LogWarning($"Skipping download of '{assignment.DisplayName}': file size {assignment.FileSizeBytes} exceeds {maxBytes} byte limit.");

@@ -154,6 +154,34 @@ public class CustomModelController : MonoBehaviour
         }
     }
 
+    public bool IsLocalPlayerController
+    {
+        get
+        {
+            if (PlayerGraphics != null && PlayerGraphics.Player != null)
+            {
+                return PlayerGraphics.Player.IsLocalPlayer;
+            }
+            int localId = CustomKitManager.SyncService != null ? CustomKitManager.SyncService.GetLocalUserId() : -1;
+            return localId > 0 && BoundUserId == localId;
+        }
+    }
+
+    public bool ShouldRenderCustomModel()
+    {
+        if (CustomKit.EnableCustomModels != null && !CustomKit.EnableCustomModels.Value)
+        {
+            return false;
+        }
+
+        if (IsLocalPlayerController)
+        {
+            return CustomKit.ShowLocalPlayerCustomModel == null || CustomKit.ShowLocalPlayerCustomModel.Value;
+        }
+
+        return CustomKit.ShowOtherPlayersCustomModels == null || CustomKit.ShowOtherPlayersCustomModels.Value;
+    }
+
     public static void RefreshAllVisibility()
     {
         for (int i = ActiveControllers.Count - 1; i >= 0; i--)
@@ -165,7 +193,7 @@ public class CustomModelController : MonoBehaviour
                 continue;
             }
 
-            if (!CustomKit.EnableCustomModels.Value)
+            if (!ctrl.ShouldRenderCustomModel())
             {
                 ctrl.ClearCustomModel(clearPending: false);
             }
@@ -249,25 +277,10 @@ public class CustomModelController : MonoBehaviour
             return;
         }
 
-        if (!CustomKit.EnableCustomModels.Value)
+        if (!ShouldRenderCustomModel())
         {
             _activeDescriptor = descriptor;
             ClearCustomModel(clearPending: false);
-            return;
-        }
-
-        // Respect opt-out setting for other human players (still allow AI preview test mode when explicitly enabled)
-        bool allowAiTest = IsAiPreviewController &&
-                           CustomKit.ApplyLocalModelToAi != null &&
-                           CustomKit.ApplyLocalModelToAi.Value;
-        if (!IsPreviewAvatar &&
-            !allowAiTest &&
-            CustomKit.ShowOtherPlayersCustomModels != null &&
-            !CustomKit.ShowOtherPlayersCustomModels.Value &&
-            NetworkedPlayer.Local != null &&
-            BoundUserId != NetworkedPlayer.Local.UserId)
-        {
-            ClearCustomModel(clearPending: true);
             return;
         }
 
@@ -315,7 +328,7 @@ public class CustomModelController : MonoBehaviour
 
     internal void OnRigLoaded()
     {
-        if (_activeDescriptor != null && CustomKit.EnableCustomModels.Value)
+        if (_activeDescriptor != null && ShouldRenderCustomModel())
         {
             RebuildInstance();
         }

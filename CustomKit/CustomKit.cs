@@ -26,6 +26,7 @@ public class CustomKit : BaseUnityPlugin
     public static ConfigEntry<string> DevApiBaseUrl { get; private set; }
     public static ConfigEntry<bool> IsDevMode { get; private set; }
     public static ConfigEntry<bool> EnableCustomModels { get; private set; }
+    public static ConfigEntry<bool> ShowLocalPlayerCustomModel { get; private set; }
     public static ConfigEntry<bool> ShowOtherPlayersCustomModels { get; private set; }
     public static ConfigEntry<bool> HideLocalModelInFirstPerson { get; private set; }
     public static ConfigEntry<float> ModelBrightness { get; private set; }
@@ -118,8 +119,8 @@ public class CustomKit : BaseUnityPlugin
         MaxDownloadSizeMB = Config.Bind(
             "Network",
             "MaxDownloadSizeMB",
-            25,
-            "Maximum allowed file size (in MB) when downloading remote player models.");
+            10,
+            "Maximum allowed file size (in MB) when uploading or downloading custom player models.");
 
         AutoUploadOnEquip = Config.Bind(
             "Network",
@@ -132,6 +133,12 @@ public class CustomKit : BaseUnityPlugin
             "EnableCustomModels",
             true,
             "Master toggle for rendering custom player models.");
+
+        ShowLocalPlayerCustomModel = Config.Bind(
+            "Rendering",
+            "ShowLocalPlayerCustomModel",
+            true,
+            "Whether to render your own custom model.");
 
         ShowOtherPlayersCustomModels = Config.Bind(
             "Rendering",

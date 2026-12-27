@@ -76,7 +76,7 @@ If not found, return `200 OK` with `{ "exists": false }` (or `404 Not Found`).
 | `file` | binary file | Raw model payload bytes |
 
 **Server Validation Recommendations:**
-- Enforce maximum upload size (e.g., 25 MB, matching client `MaxDownloadSizeMB`).
+- Enforce maximum upload size (e.g., 10 MB, matching client `MaxDownloadSizeMB`).
 - Recompute SHA-256 server-side and verify it matches `sha256`.
 - For `"glb"`, accept either raw glTF binary magic header (`46 54 6C 67` / `"glTF"`) or GZip magic header (`1F 8B`).
 - For `"assetbundle"`, verify UnityFS/UnityRaw magic header.

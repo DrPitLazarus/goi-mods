@@ -86,7 +86,7 @@ Tip: Set `"autoScale": true` to automatically scale any OBJ model to human heigh
 - `/customkit clear` — Reset back to vanilla avatar
 - `/customkit reload` — Rescan `Models/` folder & refresh server catalog
 - `/customkit sync` — Force immediate multiplayer model sync
-- `/customkit toggle` — Enable/disable custom model rendering
+- `/customkit toggle [self|others]` — Toggle all, your own (`self`), or other players' (`others`) custom models
 - `/customkit brightness <0.2-1.5>` — Adjust custom model brightness
 - `/customkit shading <diffuse|unlit|auto|default>` — Set per-model GLB shading for the currently equipped model (or `/customkit shading global <unlit|diffuse|auto>`)
 - `/customkit stool` — Toggle wooden step-stool for short characters (off = spin wheel from bottom)
@@ -107,9 +107,10 @@ Tip: Set `"autoScale": true` to automatically scale any OBJ model to human heigh
 Settings are generated in `BepInEx/config/CustomKit.cfg` on first run:
 - `ApiBaseUrl` / `DevApiBaseUrl` / `IsDevMode` — Backend API URLs
 - `SyncIntervalSeconds` — Multiplayer poll interval (default `15`)
-- `MaxDownloadSizeMB` — Maximum allowed remote model size (default `25` MB)
+- `MaxDownloadSizeMB` — Maximum allowed model size for upload/download (default `10` MB)
 - `AutoUploadOnEquip` — Upload local models automatically when equipped (default `true`)
 - `EnableCustomModels` — Master rendering toggle (default `true`)
+- `ShowLocalPlayerCustomModel` — Render your own custom model (default `true`)
 - `ShowOtherPlayersCustomModels` — Render other CustomKit users' models (default `true`)
 - `HideLocalModelInFirstPerson` — Hide your own model in first-person view (default `true`)
 - `ModelBrightness` / `ModelShading` / `PerModelShading` — GLB/OBJ brightness, default shading (`Unlit` by default), and per-model shading overrides (also supports `"shading": "diffuse"` in `<model>.json`)

@@ -165,12 +165,7 @@ public class UpdateChecker : MonoBehaviour
                 break;
 
             case "toggle":
-                if (CustomKit.EnableCustomModels != null)
-                {
-                    CustomKit.EnableCustomModels.Value = !CustomKit.EnableCustomModels.Value;
-                    CustomModelController.RefreshAllVisibility();
-                    CustomKit.SendConsoleChatMessage($"[CustomKit] Custom models {(CustomKit.EnableCustomModels.Value ? "ENABLED" : "DISABLED")}.");
-                }
+                HandleToggleCommand(rest);
                 break;
 
             case "folder":
@@ -251,7 +246,8 @@ public class UpdateChecker : MonoBehaviour
                 var equipped = CustomKitManager.SyncService?.LocalEquippedModelId;
                 var statusMsg = CustomKitManager.SyncService?.LastSyncStatus ?? "Unknown";
                 CustomKit.SendConsoleChatMessage(
-                    $"[CustomKit] v{PluginInfo.PLUGIN_VERSION} | Enabled: {CustomKit.EnableCustomModels?.Value} | " +
+                    $"[CustomKit] v{PluginInfo.PLUGIN_VERSION} | All: {CustomKit.EnableCustomModels?.Value} | " +
+                    $"Self: {CustomKit.ShowLocalPlayerCustomModel?.Value} | Others: {CustomKit.ShowOtherPlayersCustomModels?.Value} | " +
                     $"Equipped: {(CustomKit.IsNullOrWhiteSpace(equipped) ? "Vanilla" : equipped)} | Status: {statusMsg}");
                 break;
 
@@ -270,7 +266,7 @@ public class UpdateChecker : MonoBehaviour
             "/customkit clear - Reset back to vanilla avatar\n" +
             "/customkit reload - Rescan Models/ folder & server catalog\n" +
             "/customkit sync - Force sync other players' models\n" +
-            "/customkit toggle - Enable/disable custom model rendering\n" +
+            "/customkit toggle [self|others] - Toggle all, your own, or other players' custom models\n" +
             "/customkit brightness <0.2-1.5> - Adjust custom model brightness\n" +
             "/customkit shading <diffuse|unlit|auto|default> - Set shading for current model (or 'global <mode>')\n" +
             "/customkit stool - Toggle wooden step-stool (off = spin wheel from bottom)\n" +
@@ -283,6 +279,52 @@ public class UpdateChecker : MonoBehaviour
             "/customkit dumpbones - Log GoI PlayerRig bone names for rigging\n" +
             "/customkit debug [on|off|tool] - Toggle verbose debug or tool alignment logging\n" +
             "/customkit status | github | update");
+    }
+
+    private static void HandleToggleCommand(string arg)
+    {
+        var token = (arg ?? string.Empty).Trim().ToLowerInvariant();
+        if (CustomKit.IsNullOrWhiteSpace(token) || token == "all")
+        {
+            if (CustomKit.EnableCustomModels == null) return;
+            CustomKit.EnableCustomModels.Value = !CustomKit.EnableCustomModels.Value;
+            CustomModelController.RefreshAllVisibility();
+            CustomKit.SendConsoleChatMessage(
+                $"[CustomKit] Custom models (all) {(CustomKit.EnableCustomModels.Value ? "ENABLED" : "DISABLED")}.");
+            return;
+        }
+
+        if (token == "self" || token == "me" || token == "local")
+        {
+            if (CustomKit.ShowLocalPlayerCustomModel == null) return;
+            CustomKit.ShowLocalPlayerCustomModel.Value = !CustomKit.ShowLocalPlayerCustomModel.Value;
+            CustomModelController.RefreshAllVisibility();
+            var suffix = (CustomKit.ShowLocalPlayerCustomModel.Value && CustomKit.EnableCustomModels != null && !CustomKit.EnableCustomModels.Value)
+                ? " (note: master toggle is OFF; run '/customkit toggle' to show)"
+                : string.Empty;
+            CustomKit.SendConsoleChatMessage(
+                $"[CustomKit] Own custom model {(CustomKit.ShowLocalPlayerCustomModel.Value ? "ENABLED" : "DISABLED")}{suffix}.");
+            return;
+        }
+
+        if (token == "others" || token == "other" || token == "players" || token == "remote")
+        {
+            if (CustomKit.ShowOtherPlayersCustomModels == null) return;
+            CustomKit.ShowOtherPlayersCustomModels.Value = !CustomKit.ShowOtherPlayersCustomModels.Value;
+            CustomModelController.RefreshAllVisibility();
+            if (CustomKit.ShowOtherPlayersCustomModels.Value)
+            {
+                CustomKitManager.SyncService?.PollOnlinePlayers();
+            }
+            var suffix = (CustomKit.ShowOtherPlayersCustomModels.Value && CustomKit.EnableCustomModels != null && !CustomKit.EnableCustomModels.Value)
+                ? " (note: master toggle is OFF; run '/customkit toggle' to show)"
+                : string.Empty;
+            CustomKit.SendConsoleChatMessage(
+                $"[CustomKit] Other players' custom models {(CustomKit.ShowOtherPlayersCustomModels.Value ? "ENABLED" : "DISABLED")}{suffix}.");
+            return;
+        }
+
+        CustomKit.SendConsoleChatMessage("[CustomKit] Usage: /customkit toggle [self|others]");
     }
 
     private static void HandleListCommand()
