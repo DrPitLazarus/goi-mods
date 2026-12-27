@@ -141,6 +141,10 @@ public class FacialExpressionController : MonoBehaviour
     private ExpressionWeights _current;
     private ExpressionPreset _overridePreset = ExpressionPreset.Neutral;
     private bool _hasOverridePreset;
+    private bool _hasPreviewOverride;
+    private bool _previewFaceEnabled = true;
+    private bool _previewBlinkEnabled = true;
+    private ExpressionPreset _previewPreset = ExpressionPreset.Neutral;
 
     // Organic auto-blink timer
     private float _nextBlinkTime;
@@ -227,6 +231,22 @@ public class FacialExpressionController : MonoBehaviour
         _hasOverridePreset = false;
     }
 
+    /// <summary>
+    /// Temporarily previews unsaved customization-screen facial settings on this avatar without modifying saved config.
+    /// </summary>
+    public void SetPreviewOverride(bool faceEnabled, bool blinkEnabled, ExpressionPreset preset)
+    {
+        _hasPreviewOverride = true;
+        _previewFaceEnabled = faceEnabled;
+        _previewBlinkEnabled = blinkEnabled;
+        _previewPreset = preset;
+    }
+
+    public void ClearPreviewOverride()
+    {
+        _hasPreviewOverride = false;
+    }
+
     public int Initialize(
         PlayerRig playerRig,
         PlayerGraphics playerGraphics,
@@ -285,7 +305,9 @@ public class FacialExpressionController : MonoBehaviour
     {
         if (!HasFacialRig || _customRoot == null) return;
 
-        bool enabledNow = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
+        bool enabledNow = _hasPreviewOverride
+            ? _previewFaceEnabled
+            : (CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value);
         if (!enabledNow)
         {
             if (_wasEnabled)
@@ -306,9 +328,13 @@ public class FacialExpressionController : MonoBehaviour
 
         float dt = Mathf.Clamp(deltaTime, 0.001f, 0.05f);
 
-        // Determine active expression preset (local player uses config DefaultExpression unless overridden)
+        // Determine active expression preset (preview override -> explicit override -> local config)
         ExpressionPreset activePreset = ExpressionPreset.Neutral;
-        if (_hasOverridePreset)
+        if (_hasPreviewOverride)
+        {
+            activePreset = _previewPreset;
+        }
+        else if (_hasOverridePreset)
         {
             activePreset = _overridePreset;
         }
@@ -334,7 +360,10 @@ public class FacialExpressionController : MonoBehaviour
 
         // Organic procedural auto-blink (runs smoothly unless the active preset already closes/squints eyes)
         float procBlink = 0f;
-        bool allowAutoBlink = (CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value) &&
+        bool blinkConfigOn = _hasPreviewOverride
+            ? _previewBlinkEnabled
+            : (CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value);
+        bool allowAutoBlink = blinkConfigOn &&
                               target.HappyEyes < 0.5f &&
                               target.BlinkL < 0.4f &&
                               target.BlinkR < 0.4f;

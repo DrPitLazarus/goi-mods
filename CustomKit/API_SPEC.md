@@ -221,20 +221,24 @@ Map of `userId` (as string key) to their active model assignment. Players withou
 
 ```sql
 CREATE TABLE customkit_models (
-  model_id      TEXT PRIMARY KEY,          -- SHA-256 hex
-  sha256        TEXT NOT NULL UNIQUE,
-  display_name  TEXT NOT NULL,
-  format        TEXT NOT NULL,             -- 'assetbundle' | 'obj' | 'obj_zip'
-  file_size     INTEGER NOT NULL,
-  storage_key   TEXT NOT NULL,             -- Local path / S3 / R2 object key
-  uploader_id   INTEGER NOT NULL,
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  is_public     BOOLEAN NOT NULL DEFAULT FALSE,
-  created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  model_id         TEXT PRIMARY KEY,          -- SHA-256 hex
+  sha256           TEXT NOT NULL UNIQUE,
+  display_name     TEXT NOT NULL,
+  format           TEXT NOT NULL,             -- 'glb' | 'assetbundle' | 'obj' | 'obj_zip'
+  file_size        INTEGER NOT NULL,
+  storage_key      TEXT NOT NULL,             -- Persistent volume path, e.g. /data/customkit/models/<sha256>.glb.gz
+  uploader_id      INTEGER NOT NULL,
+  uploader_steamid TEXT,
+  metadata_json    TEXT NOT NULL DEFAULT '{}',
+  is_public        BOOLEAN NOT NULL DEFAULT FALSE,
+  is_banned        BOOLEAN NOT NULL DEFAULT FALSE,
+  last_accessed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE customkit_player_loadouts (
   user_id       INTEGER PRIMARY KEY,
+  steam_id      TEXT,                         -- Bound from verified Steam ticket on first authenticated request
   model_id      TEXT NOT NULL REFERENCES customkit_models(model_id),
   metadata_json TEXT NOT NULL DEFAULT '{}',
   updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -243,8 +247,25 @@ CREATE TABLE customkit_player_loadouts (
 
 ---
 
-## Security & Moderation Notes
+## Security, Steam Auth, & Coolify Deployment Notes
 
-- **Identity**: Guns of Icarus `userId` is self-reported by the client unless paired with a lightweight Steam Web API session ticket (`SteamUser.GetAuthSessionTicket` -> verify via Valve's `ISteamUserAuth/AuthenticateUserTicket`). Adding an optional `Authorization` or `X-Steam-Ticket` header in a future version can harden `PUT`/`DELETE`/`POST` endpoints against spoofing.
-- **AssetBundle Safety**: AssetBundles can only execute scripts whose classes already exist in the game's assemblies; `CustomModelController` strips `Collider`, `Rigidbody`, `Camera`, `AudioListener`, and `Light` components from instantiated models so custom models cannot interfere with ship physics, hitboxes, or cameras.
+- **Seamless Steam Auth (`X-Steam-Ticket`)**:
+  - All mutating requests (`POST /models/upload`, `PUT /players/{userId}/model`, `DELETE /players/{userId}/model`) automatically attach:
+    - `X-Steam-Ticket`: lowercase hex Steam Auth Session Ticket from `SteamUserBehaviour.Instance.GetAuthTicket()` (cancelled by the client once the HTTP request completes).
+    - `X-Goi-User-Id`: uploader's GoI `userId`.
+  - Verify server-side via Valve's Steam Web API:
+    ```
+    GET https://api.steampowered.com/ISteamUserAuth/AuthenticateUserTicket/v1/?key=<STEAM_WEB_API_KEY>&appid=209080&ticket=<X-Steam-Ticket>
+    ```
+  - On first valid request for a `userId`, bind `customkit_player_loadouts.steam_id` to Valve's verified `response.params.steamid` (and reject subsequent writes if `steam_id` does not match). Cache verified tickets briefly (e.g., 60s) if desired.
+- **Upload Validation & Abuse Protection**:
+  - Enforce `10 MB` max upload size (matching client `MaxDownloadSizeMB`; `BODY_SIZE_LIMIT=50M` in Coolify gives ample headroom).
+  - Restrict public uploads to `"glb"` (and optionally `"obj"` / `"obj_zip"`); keep `"assetbundle"` admin-only.
+  - For `"glb"`, check GZip magic (`1F 8B`) -> gunzip (cap decompressed size at e.g. 50 MB) -> verify glTF 2.0 header (`46 54 6C 67` / `"glTF"`, version 2) and valid JSON chunk before saving.
+  - Rate-limit `POST /models/upload` per SteamID / IP (e.g., 5 uploads/hour) and enforce a total storage ceiling (e.g., 2 GB) with periodic cleanup of unequipped, non-public models older than 14–30 days (`last_accessed_at`).
+  - Reject banned hashes (`is_banned = true`) or banned SteamIDs on upload, equip, download, and batch fetch.
+- **Coolify Persistent Storage (Option A)**:
+  - Mount a Persistent Storage volume (e.g., `/data/customkit`) in Coolify so `/data/customkit/models/<sha256>.glb.gz` survives container rebuilds.
+  - Stream downloads with `fs.createReadStream` and `Cache-Control: public, max-age=31536000, immutable`.
+- **Client Safety**: `CustomModelController` strips `Collider`, `Rigidbody`, `Camera`, `AudioListener`, and `Light` components from all instantiated models so custom models cannot interfere with ship physics, hitboxes, or cameras.
 - **Client Opt-Out**: Users can disable remote models anytime via `ShowOtherPlayersCustomModels = false` in `BepInEx/config/CustomKit.cfg`, or toggle all custom models via `/customkit toggle`.

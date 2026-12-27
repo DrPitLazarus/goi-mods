@@ -44,6 +44,16 @@ public class CustomModelTabView : MonoBehaviour
     public bool IsTabActive { get; private set; }
     private bool _suppressResetFlag;
 
+    // Staged preview state (matching vanilla Costume/Appearance/Voice/Victory Pose behavior:
+    // clicking models or emotes previews immediately, and pressing SAVE CHANGES applies & syncs!)
+    private bool _hasPendingModelChange;
+    private CustomModelDescriptor _pendingModel; // null when staging Vanilla
+    private bool _hasPendingFaceChange;
+    private FacialExpressionController.ExpressionPreset _pendingExpression = FacialExpressionController.ExpressionPreset.Neutral;
+    private bool _pendingBlink = true;
+    private bool _pendingFaceEnabled = true;
+    private bool HasPendingChanges => _hasPendingModelChange || _hasPendingFaceChange;
+
     public void Initialize(UICharacterCustomizationScreen screen)
     {
         _screen = screen;
@@ -64,6 +74,10 @@ public class CustomModelTabView : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (_screen != null)
+        {
+            _screen.SaveAllChanges -= OnSaveAllChangesClicked;
+        }
         if (CustomKitManager.ModelLibrary != null)
         {
             CustomKitManager.ModelLibrary.OnLibraryChanged -= HandleLibraryOrSyncChanged;
@@ -73,11 +87,16 @@ public class CustomModelTabView : MonoBehaviour
             CustomKitManager.SyncService.OnSyncStateChanged -= HandleLibraryOrSyncChanged;
         }
         CustomModelController.OnModelChanged -= HandleControllerModelChanged;
-        FacialExpressionController.OnExpressionSettingsChanged -= UpdateExpressionButtons;
+        FacialExpressionController.OnExpressionSettingsChanged -= HandleExternalExpressionSettingsChanged;
     }
 
     private void SubscribeEvents()
     {
+        if (_screen != null)
+        {
+            _screen.SaveAllChanges -= OnSaveAllChangesClicked;
+            _screen.SaveAllChanges += OnSaveAllChangesClicked;
+        }
         if (CustomKitManager.ModelLibrary != null)
         {
             CustomKitManager.ModelLibrary.OnLibraryChanged -= HandleLibraryOrSyncChanged;
@@ -90,16 +109,26 @@ public class CustomModelTabView : MonoBehaviour
         }
         CustomModelController.OnModelChanged -= HandleControllerModelChanged;
         CustomModelController.OnModelChanged += HandleControllerModelChanged;
-        FacialExpressionController.OnExpressionSettingsChanged -= UpdateExpressionButtons;
-        FacialExpressionController.OnExpressionSettingsChanged += UpdateExpressionButtons;
+        FacialExpressionController.OnExpressionSettingsChanged -= HandleExternalExpressionSettingsChanged;
+        FacialExpressionController.OnExpressionSettingsChanged += HandleExternalExpressionSettingsChanged;
     }
 
     private void HandleControllerModelChanged(CustomModelController ctrl)
     {
         if (_screen != null && ctrl != null && ctrl.PlayerGraphics == _screen.graphics)
         {
+            ApplyPendingFacePreviewToTurntable();
             SchedulePortraitCameraUpdate();
         }
+    }
+
+    private void HandleExternalExpressionSettingsChanged()
+    {
+        if (!_hasPendingFaceChange)
+        {
+            SyncPendingFaceFromSaved();
+        }
+        UpdateExpressionButtons();
     }
 
     private void HandleLibraryOrSyncChanged()
@@ -378,46 +407,102 @@ public class CustomModelTabView : MonoBehaviour
         return btn;
     }
 
+    private void SyncPendingFaceFromSaved()
+    {
+        _pendingFaceEnabled = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
+        _pendingBlink = CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value;
+        string savedExpr = CustomKit.DefaultExpression != null ? CustomKit.DefaultExpression.Value : "neutral";
+        if (!FacialExpressionController.TryParsePreset(savedExpr, out _pendingExpression))
+        {
+            _pendingExpression = FacialExpressionController.ExpressionPreset.Neutral;
+        }
+    }
+
+    private bool IsPendingFaceDifferentFromSaved()
+    {
+        bool savedFace = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
+        bool savedBlink = CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value;
+        string savedExprStr = CustomKit.DefaultExpression != null ? CustomKit.DefaultExpression.Value : "neutral";
+        if (!FacialExpressionController.TryParsePreset(savedExprStr, out var savedExpr))
+        {
+            savedExpr = FacialExpressionController.ExpressionPreset.Neutral;
+        }
+        return _pendingFaceEnabled != savedFace || _pendingBlink != savedBlink || _pendingExpression != savedExpr;
+    }
+
+    private void ApplyPendingFacePreviewToTurntable()
+    {
+        if (_screen == null || _screen.graphics == null) return;
+        var faceCtrls = _screen.graphics.GetComponentsInChildren<FacialExpressionController>(true);
+        if (faceCtrls == null) return;
+        for (int i = 0; i < faceCtrls.Length; i++)
+        {
+            if (faceCtrls[i] == null) continue;
+            if (_hasPendingFaceChange)
+            {
+                faceCtrls[i].SetPreviewOverride(_pendingFaceEnabled, _pendingBlink, _pendingExpression);
+            }
+            else
+            {
+                faceCtrls[i].ClearPreviewOverride();
+            }
+        }
+    }
+
     private void StepExpressionPreset(int delta)
     {
-        if (CustomKit.DefaultExpression == null || CustomKit.EnableFacialExpressions == null) return;
+        if (!_hasPendingFaceChange) SyncPendingFaceFromSaved();
 
-        FacialExpressionController.TryParsePreset(CustomKit.DefaultExpression.Value, out var current);
         var presets = FacialExpressionController.AllPresets;
-        int idx = Array.IndexOf(presets, current);
+        int idx = Array.IndexOf(presets, _pendingExpression);
         if (idx < 0) idx = 0;
         int nextIdx = (idx + delta + presets.Length) % presets.Length;
 
-        CustomKit.EnableFacialExpressions.Value = true;
-        CustomKit.DefaultExpression.Value = presets[nextIdx].ToString().ToLowerInvariant();
-        FacialExpressionController.NotifySettingsChanged();
+        _pendingFaceEnabled = true;
+        _pendingExpression = presets[nextIdx];
+        _hasPendingFaceChange = IsPendingFaceDifferentFromSaved();
+
+        ApplyPendingFacePreviewToTurntable();
+        UpdateExpressionButtons();
+        UpdateStatusText();
     }
 
     private void OnToggleBlinkClicked()
     {
-        if (CustomKit.EnableAutoBlink == null) return;
-        CustomKit.EnableAutoBlink.Value = !CustomKit.EnableAutoBlink.Value;
-        FacialExpressionController.NotifySettingsChanged();
+        if (!_hasPendingFaceChange) SyncPendingFaceFromSaved();
+
+        _pendingBlink = !_pendingBlink;
+        _hasPendingFaceChange = IsPendingFaceDifferentFromSaved();
+
+        ApplyPendingFacePreviewToTurntable();
+        UpdateExpressionButtons();
+        UpdateStatusText();
     }
 
     private void OnToggleFaceClicked()
     {
-        if (CustomKit.EnableFacialExpressions == null) return;
-        CustomKit.EnableFacialExpressions.Value = !CustomKit.EnableFacialExpressions.Value;
-        FacialExpressionController.NotifySettingsChanged();
+        if (!_hasPendingFaceChange) SyncPendingFaceFromSaved();
+
+        _pendingFaceEnabled = !_pendingFaceEnabled;
+        _hasPendingFaceChange = IsPendingFaceDifferentFromSaved();
+
+        ApplyPendingFacePreviewToTurntable();
+        UpdateExpressionButtons();
+        UpdateStatusText();
     }
 
     private void UpdateExpressionButtons()
     {
-        bool faceOn = CustomKit.EnableFacialExpressions == null || CustomKit.EnableFacialExpressions.Value;
-        bool blinkOn = CustomKit.EnableAutoBlink == null || CustomKit.EnableAutoBlink.Value;
-        string exprName = CustomKit.DefaultExpression != null ? CustomKit.DefaultExpression.Value : "neutral";
-        if (CustomKit.IsNullOrWhiteSpace(exprName)) exprName = "neutral";
+        if (!_hasPendingFaceChange) SyncPendingFaceFromSaved();
+
+        bool faceOn = _pendingFaceEnabled;
+        bool blinkOn = _pendingBlink;
+        string exprName = _pendingExpression.ToString();
 
         if (_exprCurrentButton != null)
         {
             SetButtonLabel(_exprCurrentButton, $"FACE: {exprName.ToUpperInvariant()}");
-            UIExtensions.KeepPressed(_exprCurrentButton, faceOn && !string.Equals(exprName, "neutral", StringComparison.OrdinalIgnoreCase));
+            UIExtensions.KeepPressed(_exprCurrentButton, faceOn && _pendingExpression != FacialExpressionController.ExpressionPreset.Neutral);
         }
         if (_blinkToggleButton != null)
         {
@@ -676,7 +761,9 @@ public class CustomModelTabView : MonoBehaviour
 
     private void HighlightEquippedButton()
     {
-        var activeId = CustomKitManager.SyncService?.LocalEquippedModelId;
+        var activeId = _hasPendingModelChange
+            ? _pendingModel?.ModelId
+            : CustomKitManager.SyncService?.LocalEquippedModelId;
         bool isVanilla = CustomKit.IsNullOrWhiteSpace(activeId);
 
         if (_vanillaButton != null)
@@ -699,7 +786,9 @@ public class CustomModelTabView : MonoBehaviour
     {
         if (_statusLabel == null) return;
 
-        var syncStatus = CustomKitManager.SyncService?.LastSyncStatus ?? "Ready";
+        var syncStatus = HasPendingChanges
+            ? "Previewing (click SAVE CHANGES to apply & sync)"
+            : (CustomKitManager.SyncService?.LastSyncStatus ?? "Ready");
         var localCount = CustomKitManager.ModelLibrary?.GetLocalModels().Count ?? 0;
         var catalogCount = CustomKitManager.ModelLibrary?.GetCatalogModels().Count ?? 0;
 
@@ -730,22 +819,24 @@ public class CustomModelTabView : MonoBehaviour
 
         SubscribeEvents();
         RebuildModelButtons();
-        ApplyPreviewAvatarModel();
+        if (!HasPendingChanges)
+        {
+            ApplyPreviewAvatarModel();
+        }
+    }
+
+    private bool IsSameAsSavedModel(CustomModelDescriptor candidate)
+    {
+        var savedId = CustomKitManager.SyncService?.LocalEquippedModelId;
+        var candId = candidate?.ModelId;
+        if (CustomKit.IsNullOrWhiteSpace(savedId) && CustomKit.IsNullOrWhiteSpace(candId)) return true;
+        return string.Equals(savedId, candId, StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnSelectVanillaClicked()
     {
-        if (CustomKitManager.SyncService == null) return;
-
-        CustomKitManager.SyncService.ClearLocalModel((ok, msg) =>
-        {
-            HighlightEquippedButton();
-            UpdateStatusText();
-            if (ok && _screen != null)
-            {
-                _screen.IndicateChangesSaved();
-            }
-        });
+        _pendingModel = null;
+        _hasPendingModelChange = !IsSameAsSavedModel(null);
 
         if (_screen != null && _screen.graphics != null)
         {
@@ -760,33 +851,123 @@ public class CustomModelTabView : MonoBehaviour
 
     private void OnSelectModelClicked(CustomModelDescriptor descriptor)
     {
-        if (descriptor == null || CustomKitManager.SyncService == null) return;
+        if (descriptor == null) return;
 
-        // Immediately preview on the turntable if locally available
+        _pendingModel = descriptor;
+        _hasPendingModelChange = !IsSameAsSavedModel(descriptor);
+
+        // Preview on the turntable ONLY — wait for SAVE CHANGES before equipping, saving config, or syncing to server!
         if (_screen != null && _screen.graphics != null)
         {
             var ctrl = CustomModelController.GetOrAdd(_screen.graphics);
-            var localId = CustomKitManager.SyncService.GetLocalUserId();
+            var localId = CustomKitManager.SyncService != null ? CustomKitManager.SyncService.GetLocalUserId() : -1;
             ctrl.BindUser(localId > 0 ? localId : _screen.displayedUserId, isPreview: true);
+
             if (!CustomKit.IsNullOrWhiteSpace(descriptor.LocalPath))
             {
                 ctrl.ApplyModel(descriptor);
+                ApplyPendingFacePreviewToTurntable();
                 SchedulePortraitCameraUpdate();
+            }
+            else if (CustomKitManager.SyncService != null)
+            {
+                var targetModelId = descriptor.ModelId;
+                CustomKitManager.SyncService.DownloadForPreview(descriptor, downloaded =>
+                {
+                    if (this == null || downloaded == null || _screen == null || _screen.graphics == null) return;
+                    if (_hasPendingModelChange && _pendingModel != null &&
+                        string.Equals(_pendingModel.ModelId, targetModelId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var previewCtrl = CustomModelController.GetOrAdd(_screen.graphics);
+                        previewCtrl.ApplyModel(downloaded);
+                        ApplyPendingFacePreviewToTurntable();
+                        SchedulePortraitCameraUpdate();
+                    }
+                });
             }
         }
 
-        CustomKitManager.SyncService.EquipLocalModel(descriptor, uploadToServer: true, onComplete: (ok, msg) =>
-        {
-            HighlightEquippedButton();
-            UpdateStatusText();
-            if (ok && _screen != null)
-            {
-                _screen.IndicateChangesSaved();
-            }
-        });
-
         HighlightEquippedButton();
         UpdateStatusText();
+    }
+
+    private void OnSaveAllChangesClicked()
+    {
+        if (!HasPendingChanges) return;
+
+        if (_hasPendingFaceChange)
+        {
+            if (CustomKit.EnableFacialExpressions != null) CustomKit.EnableFacialExpressions.Value = _pendingFaceEnabled;
+            if (CustomKit.EnableAutoBlink != null) CustomKit.EnableAutoBlink.Value = _pendingBlink;
+            if (CustomKit.DefaultExpression != null) CustomKit.DefaultExpression.Value = _pendingExpression.ToString().ToLowerInvariant();
+            _hasPendingFaceChange = false;
+            ApplyPendingFacePreviewToTurntable();
+            FacialExpressionController.NotifySettingsChanged();
+        }
+
+        if (_hasPendingModelChange && CustomKitManager.SyncService != null)
+        {
+            var modelToCommit = _pendingModel;
+            _hasPendingModelChange = false;
+            _pendingModel = null;
+
+            if (modelToCommit == null)
+            {
+                CustomKitManager.SyncService.ClearLocalModel((ok, msg) =>
+                {
+                    HighlightEquippedButton();
+                    UpdateStatusText();
+                });
+            }
+            else
+            {
+                bool upload = CustomKit.AutoUploadOnEquip == null || CustomKit.AutoUploadOnEquip.Value;
+                CustomKitManager.SyncService.EquipLocalModel(modelToCommit, uploadToServer: upload, onComplete: (ok, msg) =>
+                {
+                    HighlightEquippedButton();
+                    UpdateStatusText();
+                });
+            }
+        }
+
+        if (_screen != null)
+        {
+            _screen.IndicateChangesSaved();
+        }
+        HighlightEquippedButton();
+        UpdateExpressionButtons();
+        UpdateStatusText();
+    }
+
+    public void DiscardPendingChangesAndRestore(bool restoreTurntable)
+    {
+        bool hadChanges = HasPendingChanges;
+        _hasPendingModelChange = false;
+        _pendingModel = null;
+        _hasPendingFaceChange = false;
+        SyncPendingFaceFromSaved();
+        ApplyPendingFacePreviewToTurntable();
+
+        if (hadChanges && restoreTurntable)
+        {
+            ApplyPreviewAvatarModel();
+        }
+
+        HighlightEquippedButton();
+        UpdateExpressionButtons();
+        UpdateStatusText();
+    }
+
+    public void OnScreenActivated()
+    {
+        SubscribeEvents();
+        DiscardPendingChangesAndRestore(restoreTurntable: false);
+        ApplyPreviewAvatarModel();
+    }
+
+    public void OnScreenDeactivated()
+    {
+        DiscardPendingChangesAndRestore(restoreTurntable: true);
     }
 
     private void OnRefreshClicked()
@@ -972,11 +1153,12 @@ internal static class CustomizationScreenPatches
     [HarmonyPostfix]
     private static void OnActivatedSet(UICharacterCustomizationScreen __instance, bool value)
     {
-        if (!value || __instance == null) return;
+        if (__instance == null) return;
         var tabView = __instance.GetComponent<CustomModelTabView>();
         if (tabView != null)
         {
-            tabView.ApplyPreviewAvatarModel();
+            if (value) tabView.OnScreenActivated();
+            else tabView.OnScreenDeactivated();
         }
     }
 
@@ -988,6 +1170,7 @@ internal static class CustomizationScreenPatches
         var tabView = __instance.GetComponent<CustomModelTabView>();
         if (tabView != null)
         {
+            tabView.DiscardPendingChangesAndRestore(restoreTurntable: false);
             tabView.ApplyPreviewAvatarModel();
         }
     }

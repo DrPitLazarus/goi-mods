@@ -429,7 +429,15 @@ public class ModelSyncService : MonoBehaviour
 
                     using (var uploadReq = UnityWebRequest.Post(CustomKit.GetApiUrl("models/upload"), form))
                     {
-                        yield return uploadReq.Send();
+                        var uploadTicket = TryAttachSteamAuthHeaders(uploadReq, userId);
+                        try
+                        {
+                            yield return uploadReq.Send();
+                        }
+                        finally
+                        {
+                            ReleaseSteamAuthTicket(uploadTicket);
+                        }
                         if (uploadReq.isError || uploadReq.responseCode < 200 || uploadReq.responseCode >= 300)
                         {
                             var detail = CustomKit.IsNullOrWhiteSpace(uploadReq.error)
@@ -474,7 +482,15 @@ public class ModelSyncService : MonoBehaviour
                 putReq.uploadHandler = new UploadHandlerRaw(bodyBytes);
                 putReq.downloadHandler = new DownloadHandlerBuffer();
                 putReq.SetRequestHeader("Content-Type", "application/json");
-                yield return putReq.Send();
+                var putTicket = TryAttachSteamAuthHeaders(putReq, userId);
+                try
+                {
+                    yield return putReq.Send();
+                }
+                finally
+                {
+                    ReleaseSteamAuthTicket(putTicket);
+                }
 
                 if (putReq.isError || putReq.responseCode < 200 || putReq.responseCode >= 300)
                 {
@@ -504,7 +520,15 @@ public class ModelSyncService : MonoBehaviour
         SetStatus("Clearing synced model...");
         using (var delReq = UnityWebRequest.Delete(CustomKit.GetApiUrl($"players/{userId}/model")))
         {
-            yield return delReq.Send();
+            var delTicket = TryAttachSteamAuthHeaders(delReq, userId);
+            try
+            {
+                yield return delReq.Send();
+            }
+            finally
+            {
+                ReleaseSteamAuthTicket(delTicket);
+            }
             if (delReq.isError && delReq.responseCode != 404)
             {
                 var err = $"Cleared locally (server sync failed: {delReq.error}).";
@@ -779,6 +803,138 @@ public class ModelSyncService : MonoBehaviour
         finally
         {
             _downloadsInFlight.Remove(assignment.ModelId);
+        }
+    }
+
+    /// <summary>
+    /// Downloads an uncached server-catalog model into the local disk cache for turntable preview
+    /// without equipping or syncing it to the backend.
+    /// </summary>
+    public void DownloadForPreview(CustomModelDescriptor descriptor, Action<CustomModelDescriptor> onReady)
+    {
+        if (descriptor == null)
+        {
+            onReady?.Invoke(null);
+            return;
+        }
+        if (!CustomKit.IsNullOrWhiteSpace(descriptor.LocalPath) && File.Exists(descriptor.LocalPath))
+        {
+            onReady?.Invoke(descriptor);
+            return;
+        }
+        var library = CustomKitManager.ModelLibrary;
+        if (library != null)
+        {
+            var cached = library.FindCachedFileForModel(descriptor.Sha256 ?? descriptor.ModelId, descriptor.Format);
+            if (cached != null)
+            {
+                descriptor.LocalPath = cached;
+                onReady?.Invoke(descriptor);
+                return;
+            }
+        }
+        StartCoroutine(DownloadForPreviewCoroutine(descriptor, onReady));
+    }
+
+    private IEnumerator DownloadForPreviewCoroutine(CustomModelDescriptor descriptor, Action<CustomModelDescriptor> onReady)
+    {
+        var downloadUrl = !CustomKit.IsNullOrWhiteSpace(descriptor.DownloadUrl)
+            ? descriptor.DownloadUrl
+            : CustomKit.GetApiUrl($"models/{descriptor.ModelId}/download");
+
+        var maxBytes = (long)(CustomKit.MaxDownloadSizeMB != null ? CustomKit.MaxDownloadSizeMB.Value : 10) * 1024L * 1024L;
+        if (descriptor.FileSizeBytes > maxBytes)
+        {
+            CustomKit.LogWarning($"Skipping preview download of '{descriptor.DisplayName}': file size {descriptor.FileSizeBytes} exceeds {maxBytes} byte limit.");
+            onReady?.Invoke(null);
+            yield break;
+        }
+
+        using (var req = UnityWebRequest.Get(downloadUrl))
+        {
+            yield return req.Send();
+            if (req.isError || req.responseCode != 200 || req.downloadHandler.data == null || req.downloadHandler.data.Length == 0)
+            {
+                CustomKit.LogDebug($"Preview download failed for '{descriptor.DisplayName}' (HTTP {req.responseCode}).");
+                onReady?.Invoke(null);
+                yield break;
+            }
+
+            var data = req.downloadHandler.data;
+            if (data.Length > maxBytes)
+            {
+                CustomKit.LogWarning($"Preview download '{descriptor.DisplayName}' exceeded max size limit ({data.Length} bytes).");
+                onReady?.Invoke(null);
+                yield break;
+            }
+
+            var computedSha = ModelPackageUtil.ComputeSha256Hex(data);
+            if (!CustomKit.IsNullOrWhiteSpace(descriptor.Sha256) &&
+                descriptor.Sha256.Length == 64 &&
+                !string.Equals(computedSha, descriptor.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                CustomKit.LogWarning($"SHA-256 mismatch on preview download for '{descriptor.DisplayName}'.");
+                onReady?.Invoke(null);
+                yield break;
+            }
+
+            var library = CustomKitManager.ModelLibrary;
+            var cachePath = library.GetCacheFilePath(computedSha, descriptor.Format, isGzipped: ModelPackageUtil.IsGzipBytes(data));
+            File.WriteAllBytes(cachePath, data);
+            descriptor.LocalPath = cachePath;
+            descriptor.Sha256 = computedSha;
+            descriptor.FileSizeBytes = data.Length;
+            library.RegisterOrUpdateDescriptor(descriptor);
+            onReady?.Invoke(descriptor);
+        }
+    }
+
+    private static AuthTicket TryAttachSteamAuthHeaders(UnityWebRequest req, int userId)
+    {
+        if (req == null) return null;
+        if (userId > 0)
+        {
+            req.SetRequestHeader("X-Goi-User-Id", userId.ToString());
+        }
+
+        try
+        {
+            var steam = SteamUserBehaviour.Instance;
+            if (steam == null) return null;
+
+            var ticket = steam.GetAuthTicket();
+            if (ticket != null && ticket.Data != null && ticket.Data.Length > 0)
+            {
+                var sb = new StringBuilder(ticket.Data.Length * 2);
+                for (int i = 0; i < ticket.Data.Length; i++)
+                {
+                    sb.Append(ticket.Data[i].ToString("x2"));
+                }
+                req.SetRequestHeader("X-Steam-Ticket", sb.ToString());
+                return ticket;
+            }
+        }
+        catch (Exception ex)
+        {
+            CustomKit.LogDebug($"Could not obtain Steam auth session ticket: {ex.Message}");
+        }
+        return null;
+    }
+
+    private static void ReleaseSteamAuthTicket(AuthTicket ticket)
+    {
+        if (ticket == null) return;
+        try
+        {
+            var steam = SteamUserBehaviour.Instance;
+            if (steam != null)
+            {
+                steam.CancelAuthTicket(ticket);
+            }
+        }
+        catch
+        {
+            // Ignore shutdown/disconnect ticket cleanup errors
         }
     }
 
