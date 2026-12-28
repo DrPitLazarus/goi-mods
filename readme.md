@@ -2,7 +2,7 @@
 
 Mods I made for the game Guns of Icarus Online/Alliance.
 
-- **[GoI Mod Installer](GoiModInstaller/README.md)** - Cross-platform installer (Windows, Linux / Steam Deck, macOS) for **BuffKit**, **CustomKit**, and **DataKit**.
+- **[GoiModInstaller](GoiModInstaller/README.md)** - Cross-platform installer (Windows, Linux / Steam Deck, macOS) for **BuffKit**, **CustomKit**, and **DataKit**.
 - [BuffKit](https://github.com/DrPitLazarus/buffkit#readme) - Main GoI mod: QoL enhancements, loadout tools, gun/ship tooltips, and referee tools.
 - [CustomKit](CustomKit/README.md) - Custom player models with automatic multiplayer sync.
 - [DataKit](DataKit/README.md) - Collects and uploads world map, territory, and battle data in the background.
