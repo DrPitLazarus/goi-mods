@@ -13,7 +13,7 @@ Successor to `BuffKitModInstaller` with multi-mod support, batch installs/update
 
 ## Download & Run
 
-Download the archive for your OS from the [Releases page](https://github.com/DrPitLazarus/goi-mods/releases) (look for tags starting with `GoiModInstaller@`):
+Download the archive for your OS from the [release page](https://github.com/DrPitLazarus/goi-mods/releases/tag/GoiModInstaller@1.0.0). Current version is 1.0.0.
 
 ### Windows (`GoiModInstaller-win-x64.zip`)
 1. Extract the `.zip` archive to any folder.
