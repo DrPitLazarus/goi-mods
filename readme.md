@@ -2,6 +2,7 @@
 
 Mods I made for the game Guns of Icarus Online/Alliance.
 
+- **[GoI Mod Installer](GoiModInstaller/README.md)** — Cross-platform installer (Windows, Linux / Steam Deck, macOS) for **BuffKit**, **CustomKit**, and **DataKit**.
 - [BuffKit](https://github.com/DrPitLazarus/buffkit#readme) - Main GoI mod.
 - [DataKit](DataKit/README.md) - Data gathering.
 - [InspectLobbyTool](InspectLobbyTool/readme.md) (Use BuffKit instead)
