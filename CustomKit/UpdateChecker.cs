@@ -30,7 +30,7 @@ public class UpdateChecker : MonoBehaviour
     {
         var currentVersion = PluginInfo.PLUGIN_VERSION;
         CustomKit.Log($"Current {PluginInfo.PLUGIN_NAME} version: {currentVersion}.");
-        CustomKit.SendConsoleChatMessage($"{PluginInfo.PLUGIN_NAME} {currentVersion} loaded. Type \"/customkit help\" for commands.");
+        CustomKit.SendConsoleChatMessage($"{PluginInfo.PLUGIN_NAME} {currentVersion} loaded.");
 
         using (var request = UnityWebRequest.Get(GitHubReleasesUrl))
         {
