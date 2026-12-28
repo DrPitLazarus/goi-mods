@@ -71,6 +71,7 @@ public class Manager : MonoBehaviour
     private static TerritoryConflictsTask _territoryConflictsTask;
     private static CachedRepositoryTask _cachedRepositoryTask;
     private static WorldMapDataTask _worldMapDataTask;
+    private static WorldMapEventWatcher _worldMapEventWatcher;
 
     private static bool _firstMainMenuState = true;
 
@@ -82,6 +83,7 @@ public class Manager : MonoBehaviour
         _firstMainMenuState = false;
         DataKit.Log("Initializing...");
         _gameObject = new GameObject(PluginInfo.PLUGIN_NAME);
+        DontDestroyOnLoad(_gameObject);
         _gameObject.AddComponent<Manager>();
         _gameObject.AddComponent<TestMethods>();
         _updateChecker = _gameObject.AddComponent<UpdateChecker>();
@@ -90,6 +92,12 @@ public class Manager : MonoBehaviour
         _territoryConflictsTask = _gameObject.AddComponent<TerritoryConflictsTask>();
         _cachedRepositoryTask = _gameObject.AddComponent<CachedRepositoryTask>();
         _worldMapDataTask = _gameObject.AddComponent<WorldMapDataTask>();
+        _worldMapEventWatcher = _gameObject.AddComponent<WorldMapEventWatcher>();
+        _worldMapEventWatcher.Configure(
+            _territoryConflictsTask,
+            _territoryStatesTask,
+            _worldMapDataTask,
+            _factionLeadersTask);
     }
 
     private void Start()
