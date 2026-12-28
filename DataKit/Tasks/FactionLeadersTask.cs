@@ -3,59 +3,50 @@ using Muse.Icarus.Coop.WorldMap;
 using Muse.Networking;
 using System;
 using System.Collections;
-using UnityEngine;
-using UnityEngine.Networking;
 
 namespace DataKit.Tasks;
 
 /// <summary>
-/// Uploads current faction leaders for all factions. Manually triggered.
+/// Uploads current faction leaders for all factions.
 /// </summary>
-public class FactionLeadersTask : MonoBehaviour
+public class FactionLeadersTask : ScheduledUploadTask
 {
-    public bool IsRunning { get; private set; } = false;
-    public DateTime? LastRun { get; private set; } = null;
+    protected override string ApiEndpoint => "faction-leaders";
+    protected override TimeSpan InitialDelay => TimeSpan.FromSeconds(15);
+    protected override TimeSpan BackupInterval => TimeSpan.FromMinutes(30);
+    protected override TimeSpan MinEventCooldown => TimeSpan.FromSeconds(30);
 
-    private static JsonData _dataQueryJsonData;
-    private static bool _uploadDone = false;
-
-    public void BeginTask()
+    protected override void FetchPayload(Action<FetchPayloadResult> onComplete)
     {
-        StartCoroutine(MainTask());
-    }
+        int submitterId = NetworkedPlayer.Local.UserId;
 
-    private IEnumerator MainTask()
-    {
-        if (NetworkedPlayer.Local is null) yield return null;
-        DataKit.Log("Start!");
-        IsRunning = true;
-        LastRun = DateTime.UtcNow;
-        // Fetch.
         WorldMapEntity.dataQueryDataCall.Invoke(null, (ExtensionResponse resp) =>
         {
-            _dataQueryJsonData = resp.JsonData;
+            if (resp == null || resp.JsonData == null || !resp.JsonData.IsObject)
+            {
+                onComplete(new FetchPayloadResult { Success = false });
+                return;
+            }
+
+            if (!((IDictionary)resp.JsonData).Contains("factions") || resp.JsonData["factions"] == null)
+            {
+                onComplete(new FetchPayloadResult { Success = false });
+                return;
+            }
+
+            var factions = resp.JsonData["factions"];
+            var payload = new JsonData
+            {
+                ["submitterId"] = submitterId,
+                ["factions"] = factions
+            };
+
+            onComplete(new FetchPayloadResult
+            {
+                Success = true,
+                PayloadJson = payload.ToJson(),
+                FingerprintSource = factions.ToJson()
+            });
         });
-        while (_dataQueryJsonData == null) yield return new WaitForSeconds(0.01f);
-        // Upload.
-        StartCoroutine(UploadTask(_dataQueryJsonData));
-        while (!_uploadDone) yield return new WaitForSeconds(0.01f);
-        // Reset.
-        _dataQueryJsonData = null;
-        _uploadDone = false;
-
-        DataKit.Log("End!");
-        IsRunning = false;
-    }
-
-    private IEnumerator UploadTask(JsonData jsonData)
-    {
-        DataKit.Log("Start!");
-        using var request = UnityWebRequest.Put(DataKit.GetApiUrl("faction-leaders"), jsonData.ToJson());
-        request.method = "POST";
-        request.SetRequestHeader("Content-Type", "application/json");
-        yield return request.Send();
-        _uploadDone = true;
-        var message = request.isError ? $"Error! {request.error}" : "OK!";
-        DataKit.Log($"End! {message}");
     }
 }
