@@ -1,0 +1,146 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <Styles.Resources>
+    <!-- Guns of Icarus Black & Brass Palette -->
+    <Color x:Key="GoiBgColor">#0C0B09</Color>
+    <Color x:Key="GoiSurfaceColor">#171511</Color>
+    <Color x:Key="GoiSurfaceAltColor">#1F1C16</Color>
+    <Color x:Key="GoiBorderColor">#5A4B28</Color>
+    <Color x:Key="GoiBrassColor">#B5994F</Color>
+    <Color x:Key="GoiBrassHoverColor">#C9AC5F</Color>
+    <Color x:Key="GoiBrassPressedColor">#927B3E</Color>
+    <Color x:Key="GoiParchmentColor">#D5C291</Color>
+    <Color x:Key="GoiMutedTextColor">#9B8E71</Color>
+    <Color x:Key="GoiLinkColor">#DFBC68</Color>
+    <Color x:Key="GoiLinkHoverColor">#F0CB72</Color>
+    <Color x:Key="GoiSuccessColor">#62B86A</Color>
+    <Color x:Key="GoiWarningColor">#E5A93B</Color>
+    <Color x:Key="GoiDangerColor">#D9534F</Color>
+    <Color x:Key="GoiDangerSurfaceColor">#2E1615</Color>
+    <Color x:Key="GoiBannerSurfaceColor">#211C10</Color>
+
+    <SolidColorBrush x:Key="GoiBgBrush" Color="{StaticResource GoiBgColor}" />
+    <SolidColorBrush x:Key="GoiSurfaceBrush" Color="{StaticResource GoiSurfaceColor}" />
+    <SolidColorBrush x:Key="GoiSurfaceAltBrush" Color="{StaticResource GoiSurfaceAltColor}" />
+    <SolidColorBrush x:Key="GoiBorderBrush" Color="{StaticResource GoiBorderColor}" />
+    <SolidColorBrush x:Key="GoiBrassBrush" Color="{StaticResource GoiBrassColor}" />
+    <SolidColorBrush x:Key="GoiBrassHoverBrush" Color="{StaticResource GoiBrassHoverColor}" />
+    <SolidColorBrush x:Key="GoiBrassPressedBrush" Color="{StaticResource GoiBrassPressedColor}" />
+    <SolidColorBrush x:Key="GoiParchmentBrush" Color="{StaticResource GoiParchmentColor}" />
+    <SolidColorBrush x:Key="GoiMutedTextBrush" Color="{StaticResource GoiMutedTextColor}" />
+    <SolidColorBrush x:Key="GoiLinkBrush" Color="{StaticResource GoiLinkColor}" />
+    <SolidColorBrush x:Key="GoiLinkHoverBrush" Color="{StaticResource GoiLinkHoverColor}" />
+    <SolidColorBrush x:Key="GoiSuccessBrush" Color="{StaticResource GoiSuccessColor}" />
+    <SolidColorBrush x:Key="GoiWarningBrush" Color="{StaticResource GoiWarningColor}" />
+    <SolidColorBrush x:Key="GoiDangerBrush" Color="{StaticResource GoiDangerColor}" />
+    <SolidColorBrush x:Key="GoiDangerSurfaceBrush" Color="{StaticResource GoiDangerSurfaceColor}" />
+    <SolidColorBrush x:Key="GoiBannerSurfaceBrush" Color="{StaticResource GoiBannerSurfaceColor}" />
+  </Styles.Resources>
+
+  <!-- Window base -->
+  <Style Selector="Window">
+    <Setter Property="Background" Value="{StaticResource GoiBgBrush}" />
+    <Setter Property="Foreground" Value="{StaticResource GoiParchmentBrush}" />
+    <Setter Property="FontFamily" Value="Segoe UI, -apple-system, BlinkMacSystemFont, Noto Sans, Ubuntu, DejaVu Sans, sans-serif" />
+  </Style>
+
+  <!-- Primary brass-bordered button -->
+  <Style Selector="Button.goi-primary">
+    <Setter Property="Background" Value="#251F12" />
+    <Setter Property="Foreground" Value="{StaticResource GoiParchmentBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource GoiBrassBrush}" />
+    <Setter Property="BorderThickness" Value="1.5" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="12,6" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.goi-primary:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource GoiBrassBrush}" />
+    <Setter Property="Foreground" Value="#0C0B09" />
+    <Setter Property="BorderBrush" Value="{StaticResource GoiBrassHoverBrush}" />
+  </Style>
+  <Style Selector="Button.goi-primary:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource GoiBrassPressedBrush}" />
+    <Setter Property="Foreground" Value="#0C0B09" />
+  </Style>
+  <Style Selector="Button.goi-primary:disabled /template/ ContentPresenter">
+    <Setter Property="Opacity" Value="0.4" />
+  </Style>
+
+  <!-- Secondary subtle button -->
+  <Style Selector="Button.goi-secondary">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{StaticResource GoiParchmentBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource GoiBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.goi-secondary:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="#252015" />
+    <Setter Property="BorderBrush" Value="{StaticResource GoiBrassBrush}" />
+  </Style>
+  <Style Selector="Button.goi-secondary:pressed /template/ ContentPresenter">
+    <Setter Property="Background" Value="#30291B" />
+  </Style>
+  <Style Selector="Button.goi-secondary:disabled /template/ ContentPresenter">
+    <Setter Property="Opacity" Value="0.38" />
+  </Style>
+
+  <!-- Danger / Clean Uninstall button -->
+  <Style Selector="Button.goi-danger">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="#E88B88" />
+    <Setter Property="BorderBrush" Value="#7A3634" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.goi-danger:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{StaticResource GoiDangerSurfaceBrush}" />
+    <Setter Property="Foreground" Value="#FFD2D0" />
+    <Setter Property="BorderBrush" Value="{StaticResource GoiDangerBrush}" />
+  </Style>
+  <Style Selector="Button.goi-danger:disabled /template/ ContentPresenter">
+    <Setter Property="Opacity" Value="0.35" />
+  </Style>
+
+  <!-- Hyperlink-style button -->
+  <Style Selector="Button.goi-link">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{StaticResource GoiLinkBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.goi-link:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{StaticResource GoiLinkHoverBrush}" />
+  </Style>
+  <Style Selector="Button.goi-link:disabled /template/ ContentPresenter">
+    <Setter Property="Foreground" Value="{StaticResource GoiMutedTextBrush}" />
+    <Setter Property="Opacity" Value="0.55" />
+  </Style>
+
+  <!-- Mod Card border -->
+  <Style Selector="Border.mod-card">
+    <Setter Property="Background" Value="{StaticResource GoiSurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{StaticResource GoiBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="14,12" />
+  </Style>
+
+  <!-- ProgressBar styling -->
+  <Style Selector="ProgressBar">
+    <Setter Property="Background" Value="#242018" />
+    <Setter Property="Foreground" Value="{StaticResource GoiBrassBrush}" />
+    <Setter Property="Height" Value="6" />
+    <Setter Property="CornerRadius" Value="3" />
+  </Style>
+
+</Styles>

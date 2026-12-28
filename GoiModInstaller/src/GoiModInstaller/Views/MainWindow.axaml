@@ -1,0 +1,381 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:GoiModInstaller.ViewModels"
+        x:Class="GoiModInstaller.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="{Binding WindowTitle}"
+        Width="860"
+        Height="680"
+        MinWidth="740"
+        MinHeight="540"
+        WindowStartupLocation="CenterScreen"
+        Icon="avares://GoiModInstaller/Assets/app.ico">
+
+  <DockPanel Margin="18,16,18,14" LastChildFill="True">
+
+    <!-- TOP SECTION: Header + Game Directory + Banners + Batch Toolbar -->
+    <StackPanel DockPanel.Dock="Top" Spacing="12">
+
+      <!-- App Header -->
+      <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <TextBlock Text="GoI Mod Installer"
+                     FontSize="22"
+                     FontWeight="Bold"
+                     Foreground="{StaticResource GoiBrassBrush}" />
+          <Border Background="{StaticResource GoiSurfaceAltBrush}"
+                  BorderBrush="{StaticResource GoiBorderBrush}"
+                  BorderThickness="1"
+                  CornerRadius="4"
+                  Padding="7,2"
+                  VerticalAlignment="Center">
+            <TextBlock Text="{Binding AppVersion, StringFormat='v{0}'}"
+                       FontSize="12"
+                       Foreground="{StaticResource GoiMutedTextBrush}" />
+          </Border>
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+          <Button Classes="goi-secondary"
+                  Content="Linux / Proton Setup"
+                  Command="{Binding ToggleLinuxHelperCommand}"
+                  ToolTip.Tip="Show or hide Steam Proton launch option instructions for Linux and Steam Deck" />
+          <Button Classes="goi-secondary"
+                  Content="Refresh"
+                  IsEnabled="{Binding !IsBusy}"
+                  Command="{Binding RefreshAllCommand}" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Installer Self-Update Banner -->
+      <Border IsVisible="{Binding HasInstallerUpdate}"
+              Background="{StaticResource GoiBannerSurfaceBrush}"
+              BorderBrush="{StaticResource GoiBrassBrush}"
+              BorderThickness="1"
+              CornerRadius="5"
+              Padding="12,9">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+          <TextBlock Grid.Column="0"
+                     Text="{Binding InstallerUpdateMessage}"
+                     VerticalAlignment="Center"
+                     TextWrapping="Wrap"
+                     FontSize="12.5"
+                     Foreground="{StaticResource GoiLinkBrush}" />
+          <Button Grid.Column="1"
+                  Classes="goi-primary"
+                  Content="Download Update"
+                  Padding="10,4"
+                  FontSize="12"
+                  Command="{Binding OpenInstallerUpdatePageCommand}" />
+          <Button Grid.Column="2"
+                  Classes="goi-secondary"
+                  Content="Dismiss"
+                  Padding="8,4"
+                  FontSize="12"
+                  Command="{Binding DismissInstallerUpdateCommand}" />
+        </Grid>
+      </Border>
+
+      <!-- Game Directory & BepInEx Panel -->
+      <Border Classes="mod-card" Padding="14,10">
+        <StackPanel Spacing="8">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" VerticalAlignment="Center">
+            <TextBlock Grid.Column="0"
+                       Text="Game Directory:"
+                       FontSize="13.5"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center"
+                       Foreground="{StaticResource GoiBrassBrush}" />
+
+            <Button Grid.Column="1"
+                    Classes="goi-link"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Center"
+                    IsEnabled="{Binding CanOpenGameDirectory}"
+                    Command="{Binding OpenGameDirectoryCommand}"
+                    ToolTip.Tip="Open Guns of Icarus Online folder in your file manager">
+              <TextBlock Text="{Binding GameDirectoryDisplay}"
+                         TextTrimming="CharacterEllipsis"
+                         FontSize="13" />
+            </Button>
+
+            <Button Grid.Column="2"
+                    Classes="goi-secondary"
+                    Content="Browse..."
+                    IsEnabled="{Binding !IsBusy}"
+                    Command="{Binding BrowseGameDirectoryCommand}" />
+          </Grid>
+
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" VerticalAlignment="Center">
+            <TextBlock Grid.Column="0"
+                       Text="{Binding BepInExStatusText}"
+                       TextWrapping="Wrap"
+                       FontSize="12"
+                       VerticalAlignment="Center"
+                       Foreground="{StaticResource GoiMutedTextBrush}" />
+
+            <Button Grid.Column="1"
+                    Classes="goi-danger"
+                    Content="Uninstall BepInEx..."
+                    Padding="9,4"
+                    FontSize="12"
+                    IsEnabled="{Binding CanUninstallBepInEx}"
+                    Command="{Binding UninstallBepInExCommand}"
+                    ToolTip.Tip="Completely remove BepInEx and all installed mods from the game folder" />
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- Linux / Steam Deck Proton Setup Banner -->
+      <Border IsVisible="{Binding ShowLinuxHelper}"
+              Background="{StaticResource GoiBannerSurfaceBrush}"
+              BorderBrush="{StaticResource GoiBorderBrush}"
+              BorderThickness="1"
+              CornerRadius="5"
+              Padding="12,10">
+        <StackPanel Spacing="6">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <TextBlock Text="Linux / Steam Deck (Proton) Setup"
+                         FontSize="13"
+                         FontWeight="SemiBold"
+                         Foreground="{StaticResource GoiBrassBrush}" />
+              <TextBlock IsVisible="{Binding IsLinux}"
+                         Text="{Binding LinuxLaunchOptionStatusText}"
+                         FontSize="12"
+                         VerticalAlignment="Center"
+                         Foreground="{StaticResource GoiLinkBrush}" />
+            </StackPanel>
+            <Button Grid.Column="1"
+                    Classes="goi-link"
+                    Content="Hide"
+                    FontSize="12"
+                    Command="{Binding ToggleLinuxHelperCommand}" />
+          </Grid>
+
+          <TextBlock Text="In Steam -> Right-click Guns of Icarus Online -> Properties -> General -> Launch Options, paste (or click Set in Steam with Steam closed):"
+                     FontSize="12"
+                     TextWrapping="Wrap"
+                     Foreground="{StaticResource GoiParchmentBrush}" />
+
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <Border Grid.Column="0"
+                    Background="{StaticResource GoiBgBrush}"
+                    BorderBrush="{StaticResource GoiBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8,5">
+              <SelectableTextBlock Text="{Binding LinuxLaunchOptionsText}"
+                                   FontFamily="Consolas, Menlo, monospace"
+                                   FontSize="12.5"
+                                   Foreground="{StaticResource GoiLinkBrush}" />
+            </Border>
+            <Button Grid.Column="1"
+                    Classes="goi-secondary"
+                    Content="{Binding CopyLaunchOptionsText}"
+                    Padding="10,5"
+                    FontSize="12"
+                    Command="{Binding CopyLinuxLaunchOptionsCommand}" />
+            <Button Grid.Column="2"
+                    Classes="goi-primary"
+                    Content="Set in Steam"
+                    Padding="10,5"
+                    FontSize="12"
+                    IsVisible="{Binding IsLinux}"
+                    IsEnabled="{Binding CanApplyLinuxLaunchOption}"
+                    Command="{Binding ApplyLinuxLaunchOptionsCommand}"
+                    ToolTip.Tip="Automatically configures WINEDLLOVERRIDES (localconfig.vdf) and Proton compatibility (config.vdf) — close Steam first" />
+          </Grid>
+
+          <TextBlock Text="Also under Compatibility, make sure Proton Stable is selected."
+                     FontSize="11.5"
+                     TextWrapping="Wrap"
+                     Foreground="{StaticResource GoiMutedTextBrush}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Batch Action Bar -->
+      <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" VerticalAlignment="Center" Margin="2,2,2,0">
+        <CheckBox Grid.Column="0"
+                  Content="Select All"
+                  IsChecked="{Binding SelectAllChecked}"
+                  IsEnabled="{Binding !IsBusy}"
+                  Foreground="{StaticResource GoiParchmentBrush}" />
+
+        <TextBlock Grid.Column="1"
+                   Text="Mods install BepInEx automatically and keep your existing settings."
+                   VerticalAlignment="Center"
+                   FontSize="12"
+                   Foreground="{StaticResource GoiMutedTextBrush}" />
+
+        <Button Grid.Column="2"
+                Classes="goi-primary"
+                Content="{Binding UpdateAllButtonText}"
+                IsEnabled="{Binding CanUpdateAll}"
+                Command="{Binding UpdateAllCommand}" />
+
+        <Button Grid.Column="3"
+                Classes="goi-primary"
+                Content="{Binding InstallSelectedButtonText}"
+                IsEnabled="{Binding CanInstallSelected}"
+                Command="{Binding InstallSelectedCommand}" />
+      </Grid>
+    </StackPanel>
+
+    <!-- BOTTOM SECTION: Progress + Status + Credits -->
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,12,0,0">
+      <ProgressBar IsVisible="{Binding IsProgressVisible}"
+                   IsIndeterminate="{Binding IsProgressIndeterminate}"
+                   Minimum="0"
+                   Maximum="100"
+                   Value="{Binding ProgressValue}" />
+
+      <Border Background="{StaticResource GoiSurfaceBrush}"
+              BorderBrush="{StaticResource GoiBorderBrush}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="10,7">
+        <TextBlock Text="{Binding StatusMessage}"
+                   FontSize="13"
+                   TextWrapping="Wrap"
+                   Foreground="{StaticResource GoiBrassBrush}" />
+      </Border>
+
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Grid.Column="0"
+                   Text="GoI Mod Installer for Guns of Icarus Online by Dr. Pit Lazarus"
+                   FontSize="11.5"
+                   VerticalAlignment="Center"
+                   Foreground="{StaticResource GoiMutedTextBrush}" />
+        <Button Grid.Column="1"
+                Classes="goi-link"
+                Content="GitHub (DrPitLazarus/goi-mods)"
+                FontSize="11.5"
+                Command="{Binding OpenRepoCommand}" />
+      </Grid>
+    </StackPanel>
+
+    <!-- CENTER SECTION: Scrollable Mod Cards -->
+    <ScrollViewer Margin="0,10,0,0" VerticalScrollBarVisibility="Auto">
+      <ItemsControl ItemsSource="{Binding Mods}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Spacing="10" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:ModItemViewModel">
+            <Border Classes="mod-card">
+              <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+
+                <!-- Row 0: Checkbox + Name + Status Badge + Links -->
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <CheckBox Grid.Column="0"
+                            IsChecked="{Binding IsSelected}"
+                            IsEnabled="{Binding CanInstallLatest}"
+                            VerticalAlignment="Center" />
+
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding DisplayName}"
+                                 FontSize="16"
+                                 FontWeight="Bold"
+                                 Foreground="{StaticResource GoiBrassBrush}" />
+                      <Border Background="{StaticResource GoiBgBrush}"
+                              BorderBrush="{Binding StatusBrush}"
+                              BorderThickness="1"
+                              CornerRadius="10"
+                              Padding="8,1"
+                              VerticalAlignment="Center">
+                        <TextBlock Text="{Binding StatusText}"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{Binding StatusBrush}" />
+                      </Border>
+                    </StackPanel>
+
+                    <TextBlock Text="{Binding Description}"
+                               FontSize="12.5"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource GoiMutedTextBrush}" />
+                  </StackPanel>
+
+                  <StackPanel Grid.Column="2"
+                              Orientation="Horizontal"
+                              Spacing="12"
+                              VerticalAlignment="Top">
+                    <Button Classes="goi-link"
+                            Content="Open Folder"
+                            FontSize="12"
+                            IsEnabled="{Binding CanOpenModDirectory}"
+                            Command="{Binding OpenModDirectoryCommand}"
+                            ToolTip.Tip="{Binding PluginDirectoryDisplay}" />
+                    <Button Classes="goi-link"
+                            Content="GitHub"
+                            FontSize="12"
+                            Command="{Binding OpenGitHubCommand}" />
+                  </StackPanel>
+                </Grid>
+
+                <!-- Row 1: Installed vs Latest Version -->
+                <StackPanel Grid.Row="1"
+                            Orientation="Horizontal"
+                            Spacing="24"
+                            Margin="32,0,0,0">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <TextBlock Text="Installed:"
+                               FontSize="12.5"
+                               Foreground="{StaticResource GoiMutedTextBrush}" />
+                    <TextBlock Text="{Binding InstalledVersionText}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource GoiParchmentBrush}" />
+                  </StackPanel>
+
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <TextBlock Text="Latest:"
+                               FontSize="12.5"
+                               Foreground="{StaticResource GoiMutedTextBrush}" />
+                    <TextBlock Text="{Binding LatestVersionText}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource GoiParchmentBrush}" />
+                  </StackPanel>
+                </StackPanel>
+
+                <!-- Row 2: Action Buttons -->
+                <WrapPanel Grid.Row="2"
+                           Orientation="Horizontal"
+                           Margin="32,2,0,0">
+                  <Button Classes="goi-primary"
+                          Content="{Binding PrimaryActionText}"
+                          IsEnabled="{Binding CanInstallLatest}"
+                          Command="{Binding InstallLatestCommand}"
+                          Margin="0,0,8,4" />
+                  <Button Classes="goi-secondary"
+                          Content="Versions..."
+                          IsEnabled="{Binding CanChooseVersion}"
+                          Command="{Binding SelectVersionCommand}"
+                          Margin="0,0,8,4" />
+                  <Button Classes="goi-secondary"
+                          Content="Uninstall (Keep Settings)"
+                          IsEnabled="{Binding CanUninstallKeepSettings}"
+                          Command="{Binding UninstallKeepSettingsCommand}"
+                          Margin="0,0,8,4" />
+                  <Button Classes="goi-danger"
+                          Content="Clean Uninstall..."
+                          IsEnabled="{Binding CanCleanUninstall}"
+                          Command="{Binding CleanUninstallCommand}"
+                          Margin="0,0,0,4" />
+                </WrapPanel>
+
+              </Grid>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+
+  </DockPanel>
+</Window>

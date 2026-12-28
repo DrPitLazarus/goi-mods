@@ -2,9 +2,14 @@
 
 Mods I made for the game Guns of Icarus Online/Alliance.
 
-- [BuffKit](https://github.com/DrPitLazarus/buffkit#readme) - Main GoI mod.
-- [CustomKit](CustomKit/README.md) - Custom player models with multiplayer sync.
-- [DataKit](DataKit/README.md) - Data gathering.
+- **[GoiModInstaller](GoiModInstaller/README.md)** - Cross-platform installer (Windows, Linux / Steam Deck, macOS) for **BuffKit**, **CustomKit**, and **DataKit**.
+- [BuffKit](https://github.com/DrPitLazarus/buffkit#readme) - Main GoI mod: QoL enhancements, loadout tools, gun/ship tooltips, and referee tools.
+- [CustomKit](CustomKit/README.md) - Custom player models with automatic multiplayer sync.
+- [DataKit](DataKit/README.md) - Collects and uploads world map, territory, and battle data in the background.
+
+<details>
+<summary>Other mods</summary>
+
 - [InspectLobbyTool](InspectLobbyTool/readme.md) (Use BuffKit instead)
 - [SkipConfirmExitGame](SkipConfirmExitGame/readme.md)
 - [SkipLauncherAndIntro](SkipLauncherAndIntro/readme.md) (Included in BuffKit)
@@ -22,3 +27,4 @@ _If you already have BepInEx in your game folder, skip to the next section._
 ## Install mods
 
 Simply drop the .dll into the `Guns of Icarus Online/BepInEx/Plugins` folder. :D
+</details>

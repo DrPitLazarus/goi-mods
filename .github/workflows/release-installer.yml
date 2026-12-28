@@ -1,0 +1,195 @@
+name: Release GoI Mod Installer
+
+on:
+  push:
+    tags:
+      - 'GoiModInstaller@*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override for manual test build (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore & Test
+        run: dotnet test GoiModInstaller/GoiModInstaller.sln --configuration Release --verbosity normal
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: win-x64
+            target: windows
+            os: windows-latest
+            rids: win-x64
+          - label: linux-x64
+            target: linux
+            os: ubuntu-latest
+            rids: linux-x64
+          - label: macos (arm64 + x64)
+            target: macos
+            os: ubuntu-latest
+            rids: osx-arm64 osx-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Linux NativeAOT prerequisites
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+
+      - name: Resolve Version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/GoiModInstaller@* ]]; then
+            VER="${GITHUB_REF#refs/tags/GoiModInstaller@}"
+          else
+            VER="${{ github.event.inputs.version || '1.0.0' }}"
+          fi
+          echo "value=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Building GoiModInstaller version ${VER}"
+
+      - name: Publish & Package Windows (NativeAOT)
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.value }}"
+          $rid = "win-x64"
+          dotnet publish GoiModInstaller/src/GoiModInstaller/GoiModInstaller.csproj -c Release -r $rid -p:Version=$ver -o "publish\$rid"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Remove-Item "publish\$rid\*.pdb" -ErrorAction SilentlyContinue
+          Remove-Item "publish\$rid\*.dbg" -ErrorAction SilentlyContinue
+          Remove-Item "publish\$rid\av_libglesv2.dll" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "publish\$rid\*" -DestinationPath "dist\GoiModInstaller-$rid.zip" -Force
+
+      - name: Publish & Package Linux (NativeAOT)
+        if: matrix.target == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.version.outputs.value }}"
+          RID="linux-x64"
+          dotnet publish GoiModInstaller/src/GoiModInstaller/GoiModInstaller.csproj -c Release -r "$RID" -p:Version="$VER" -o "publish/$RID"
+          mkdir -p dist "staging/GoiModInstaller-$RID"
+          rm -f "publish/$RID"/*.dbg "publish/$RID"/*.pdb
+          cp -a "publish/$RID/." "staging/GoiModInstaller-$RID/"
+          chmod +x "staging/GoiModInstaller-$RID/GoiModInstaller"
+          tar -czf "dist/GoiModInstaller-$RID.tar.gz" -C staging "GoiModInstaller-$RID"
+
+      - name: Publish & Package macOS (Self-Contained Trimmed, cross-built on Linux)
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.version.outputs.value }}"
+          mkdir -p dist staging
+
+          for RID in ${{ matrix.rids }}; do
+            echo "=== Cross-publishing $RID ==="
+            dotnet publish GoiModInstaller/src/GoiModInstaller/GoiModInstaller.csproj \
+              -c Release \
+              -r "$RID" \
+              -p:Version="$VER" \
+              -p:PublishAot=false \
+              --self-contained true \
+              -p:PublishTrimmed=true \
+              -p:PublishSingleFile=false \
+              -o "publish/$RID"
+
+            STAGE="staging/$RID"
+            APP_DIR="$STAGE/GoiModInstaller.app"
+            rm -rf "$STAGE"
+            mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+            rm -rf "publish/$RID"/*.dsym "publish/$RID"/*.dSYM "publish/$RID"/*.pdb
+            cp -a "publish/$RID/." "$APP_DIR/Contents/MacOS/"
+            chmod +x "$APP_DIR/Contents/MacOS/GoiModInstaller"
+            cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>GoI Mod Installer</string>
+            <key>CFBundleDisplayName</key>
+            <string>GoI Mod Installer</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.drpitlazarus.goimodinstaller</string>
+            <key>CFBundleVersion</key>
+            <string>${VER}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VER}</string>
+            <key>CFBundleExecutable</key>
+            <string>GoiModInstaller</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+            (cd "$STAGE" && zip -r "../../dist/GoiModInstaller-$RID.zip" GoiModInstaller.app)
+          done
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/GoiModInstaller@')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#GoiModInstaller@}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "${{ github.repository }}" \
+              --title "GoI Mod Installer v${VER}" \
+              --generate-notes
+          fi
