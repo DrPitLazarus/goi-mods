@@ -106,9 +106,10 @@
                     Command="{Binding BrowseGameDirectoryCommand}" />
           </Grid>
 
-          <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" VerticalAlignment="Center">
             <TextBlock Grid.Column="0"
                        Text="{Binding BepInExStatusText}"
+                       TextWrapping="Wrap"
                        FontSize="12"
                        VerticalAlignment="Center"
                        Foreground="{StaticResource GoiMutedTextBrush}" />

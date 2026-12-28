@@ -92,7 +92,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             var bepText = !IsGameDirectoryValid
                 ? (_detectedNativeLinuxDirectory is not null
-                    ? "Native Linux build detected (switch to Proton in Steam to install mods)"
+                    ? "Native Linux build (switch to Proton for mods)"
                     : "Game folder not found")
                 : IsBepInExInstalled
                     ? "BepInEx: Installed"
