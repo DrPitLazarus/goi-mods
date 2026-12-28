@@ -3,7 +3,7 @@
 Custom player models for **Guns of Icarus Online/Alliance**, with automatic multiplayer sync so other CustomKit users can see your custom avatar in matches, lobbies, profiles, and match-end screens.
 
 ## Download
-Visit the [release page](https://github.com/DrPitLazarus/goi-mods/releases).
+Visit the [release page](https://github.com/DrPitLazarus/goi-mods/releases/tag/CustomKit@0.1.0). Current version is 0.1.0.
 
 ## Install Instructions
 1. Open downloaded `.zip` file.
