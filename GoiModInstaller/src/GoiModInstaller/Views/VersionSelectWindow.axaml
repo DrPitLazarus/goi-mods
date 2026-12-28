@@ -1,0 +1,61 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:GoiModInstaller.Views"
+        x:Class="GoiModInstaller.Views.VersionSelectWindow"
+        Width="470"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Icon="avares://GoiModInstaller/Assets/app.ico">
+
+  <Border Padding="20"
+          Background="{StaticResource GoiBgBrush}"
+          BorderBrush="{StaticResource GoiBorderBrush}"
+          BorderThickness="1">
+    <StackPanel Spacing="14">
+      <TextBlock x:Name="HeaderText"
+                 FontSize="18"
+                 FontWeight="Bold"
+                 Foreground="{StaticResource GoiBrassBrush}" />
+
+      <TextBlock Text="Choose a release version to install:"
+                 FontSize="13"
+                 Foreground="{StaticResource GoiParchmentBrush}" />
+
+      <ComboBox x:Name="VersionsComboBox"
+                HorizontalAlignment="Stretch"
+                SelectionChanged="VersionsComboBox_SelectionChanged">
+        <ComboBox.ItemTemplate>
+          <DataTemplate x:DataType="views:ReleaseOptionItem">
+            <TextBlock Text="{Binding Label}" />
+          </DataTemplate>
+        </ComboBox.ItemTemplate>
+      </ComboBox>
+
+      <StackPanel Orientation="Horizontal" Spacing="12">
+        <Button x:Name="ReleasePageButton"
+                Classes="goi-link"
+                Content="Open Release Notes on GitHub"
+                Click="ReleasePageButton_Click" />
+      </StackPanel>
+
+      <TextBlock Text="Note: Downgrading does not reset existing settings. Back up your mod folder outside BepInEx\plugins if needed."
+                 TextWrapping="Wrap"
+                 FontSize="11.5"
+                 Foreground="{StaticResource GoiMutedTextBrush}" />
+
+      <StackPanel Orientation="Horizontal"
+                  HorizontalAlignment="Right"
+                  Spacing="10"
+                  Margin="0,6,0,0">
+        <Button Classes="goi-secondary"
+                Content="Cancel"
+                Click="CancelButton_Click" />
+        <Button x:Name="InstallButton"
+                Classes="goi-primary"
+                Content="Install Selected Version"
+                Click="InstallButton_Click" />
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>

@@ -1,0 +1,64 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="GoiModInstaller.Views.ConfirmDialog"
+        Width="520"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Icon="avares://GoiModInstaller/Assets/app.ico">
+
+  <Border Padding="20"
+          Background="{StaticResource GoiBgBrush}"
+          BorderBrush="{StaticResource GoiBorderBrush}"
+          BorderThickness="1">
+    <StackPanel Spacing="14">
+      <TextBlock x:Name="TitleHeader"
+                 FontSize="18"
+                 FontWeight="Bold"
+                 Foreground="{StaticResource GoiBrassBrush}" />
+
+      <TextBlock x:Name="MessageText"
+                 TextWrapping="Wrap"
+                 FontSize="13"
+                 LineHeight="19"
+                 Foreground="{StaticResource GoiParchmentBrush}" />
+
+      <Border x:Name="PathBorder"
+              Background="{StaticResource GoiSurfaceBrush}"
+              BorderBrush="{StaticResource GoiBorderBrush}"
+              BorderThickness="1"
+              CornerRadius="4"
+              Padding="10,8">
+        <SelectableTextBlock x:Name="TargetPathText"
+                             FontSize="12"
+                             TextWrapping="Wrap"
+                             Foreground="{StaticResource GoiLinkBrush}" />
+      </Border>
+
+      <StackPanel x:Name="OptionPanel" Spacing="6" IsVisible="False">
+        <CheckBox x:Name="OptionCheckBox"
+                  Foreground="{StaticResource GoiParchmentBrush}" />
+        <TextBlock x:Name="OptionWarningText"
+                   IsVisible="False"
+                   TextWrapping="Wrap"
+                   FontSize="12"
+                   Foreground="{StaticResource GoiWarningBrush}"
+                   Margin="28,0,0,0" />
+      </StackPanel>
+
+      <StackPanel Orientation="Horizontal"
+                  HorizontalAlignment="Right"
+                  Spacing="10"
+                  Margin="0,6,0,0">
+        <Button x:Name="CancelButton"
+                Classes="goi-secondary"
+                Content="Cancel"
+                Click="CancelButton_Click" />
+        <Button x:Name="ConfirmButton"
+                Classes="goi-danger"
+                Content="Confirm"
+                Click="ConfirmButton_Click" />
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>

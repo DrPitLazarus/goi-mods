@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "mods": [
+    {
+      "id": "buffkit",
+      "displayName": "BuffKit",
+      "description": "Main GoI mod: QoL enhancements, loadout tools, gun/ship tooltips, and referee tools.",
+      "repoOwner": "DrPitLazarus",
+      "repoName": "buffkit",
+      "tagPrefix": "SCS",
+      "pluginRelativePath": "BepInEx/plugins/BuffKit/BuffKit.dll",
+      "pluginDirectoryRelativePath": "BepInEx/plugins/BuffKit",
+      "externalConfigRelativePaths": [],
+      "minMajorVersion": 486,
+      "readmeUrl": "https://github.com/DrPitLazarus/buffkit#readme"
+    },
+    {
+      "id": "customkit",
+      "displayName": "CustomKit",
+      "description": "Custom player models with automatic multiplayer sync.",
+      "repoOwner": "DrPitLazarus",
+      "repoName": "goi-mods",
+      "tagPrefix": "CustomKit@",
+      "pluginRelativePath": "BepInEx/plugins/CustomKit/CustomKit.dll",
+      "pluginDirectoryRelativePath": "BepInEx/plugins/CustomKit",
+      "externalConfigRelativePaths": [
+        "BepInEx/config/CustomKit.cfg"
+      ],
+      "configWarningNote": "CustomKit.cfg stores your ClientAuthToken for multiplayer model sync. Deleting it will require a token reset request to Pit to sync again.",
+      "readmeUrl": "https://github.com/DrPitLazarus/goi-mods/blob/master/CustomKit/README.md"
+    },
+    {
+      "id": "datakit",
+      "displayName": "DataKit",
+      "description": "Collects and uploads world map, territory, and battle data in the background.",
+      "repoOwner": "DrPitLazarus",
+      "repoName": "goi-mods",
+      "tagPrefix": "DataKit@",
+      "pluginRelativePath": "BepInEx/plugins/DataKit/DataKit.dll",
+      "pluginDirectoryRelativePath": "BepInEx/plugins/DataKit",
+      "externalConfigRelativePaths": [],
+      "readmeUrl": "https://github.com/DrPitLazarus/goi-mods/blob/master/DataKit/README.md"
+    }
+  ]
+}
