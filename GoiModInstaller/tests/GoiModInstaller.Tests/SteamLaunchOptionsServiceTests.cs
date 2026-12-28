@@ -425,4 +425,101 @@ public class SteamLaunchOptionsServiceTests
             Directory.Delete(tempSteam, true);
         }
     }
+
+    [Fact]
+    public void MultiAccountSteam_IgnoresAltAccountWithoutGoiAppWhenMainAccountIsConfigured()
+    {
+        const string configuredMainVdf = """
+        "UserLocalConfigStore"
+        {
+        	"Software"
+        	{
+        		"Valve"
+        		{
+        			"Steam"
+        			{
+        				"apps"
+        				{
+        					"209080"
+        					{
+        						"LaunchOptions"		"WINEDLLOVERRIDES=\"version=n,b\" %command%"
+        					}
+        				}
+        			}
+        		}
+        	}
+        }
+        """;
+
+        const string altAccountWithoutGoiVdf = """
+        "UserLocalConfigStore"
+        {
+        	"Software"
+        	{
+        		"Valve"
+        		{
+        			"Steam"
+        			{
+        				"apps"
+        				{
+        					"440"
+        					{
+        						"LastPlayed"		"1700000000"
+        					}
+        				}
+        			}
+        		}
+        	}
+        }
+        """;
+
+        const string configuredGlobalVdf = """
+        "InstallConfigStore"
+        {
+        	"Software"
+        	{
+        		"Valve"
+        		{
+        			"Steam"
+        			{
+        				"CompatToolMapping"
+        				{
+        					"209080"
+        					{
+        						"name"		"proton_9"
+        						"config"		""
+        						"priority"		"250"
+        					}
+        				}
+        			}
+        		}
+        	}
+        }
+        """;
+
+        var tempSteam = Path.Combine(Path.GetTempPath(), $"goi_multi_{Guid.NewGuid():N}");
+        var mainDir = Path.Combine(tempSteam, "userdata", "11111", "config");
+        var altDir = Path.Combine(tempSteam, "userdata", "22222", "config");
+        var steamConfigDir = Path.Combine(tempSteam, "config");
+        Directory.CreateDirectory(mainDir);
+        Directory.CreateDirectory(altDir);
+        Directory.CreateDirectory(steamConfigDir);
+
+        File.WriteAllText(Path.Combine(mainDir, "localconfig.vdf"), configuredMainVdf);
+        File.WriteAllText(Path.Combine(altDir, "localconfig.vdf"), altAccountWithoutGoiVdf);
+        File.WriteAllText(Path.Combine(steamConfigDir, "config.vdf"), configuredGlobalVdf);
+
+        try
+        {
+            var status = SteamLaunchOptionsService.CheckStatus(steamRootsOverride: [tempSteam]);
+            Assert.Equal(SteamLaunchOptionState.Configured, status.State);
+            Assert.True(status.IsLaunchOptionConfigured);
+            Assert.True(status.IsProtonConfigured);
+            Assert.Empty(status.UnconfiguredFiles);
+        }
+        finally
+        {
+            Directory.Delete(tempSteam, true);
+        }
+    }
 }

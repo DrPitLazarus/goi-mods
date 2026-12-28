@@ -109,7 +109,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         IsLinux && !IsBusy && !IsLinuxLaunchOptionConfigured && _linuxLaunchStatus.HasAnySteamFiles;
 
     public bool CanUninstallBepInEx => !IsBusy && IsGameDirectoryValid && IsBepInExInstalled;
-    public bool CanOpenGameDirectory => IsGameDirectoryValid && Directory.Exists(GameDirectory);
+    public bool CanOpenGameDirectory => !string.IsNullOrWhiteSpace(GameDirectory) && Directory.Exists(GameDirectory);
 
     public int SelectedInstallableCount => Mods.Count(m => m.IsSelected && m.HasReleases);
     public int UpdatableCount => Mods.Count(m => m.CanUpdate);
@@ -150,31 +150,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         // Yield once so Avalonia finishes painting the first window frame before doing any I/O.
         await Task.Yield();
 
-        var (settings, detected, nativeLinuxDir, linuxStatus) = await Task.Run(() =>
-        {
-            var loaded = _settingsStore.Load();
-            var found = GameDirectoryLocator.DetectGameDirectory(loaded.LastGameDirectory);
-            var nativeDir = found is null && OperatingSystem.IsLinux()
-                ? GameDirectoryLocator.DetectNativeLinuxGameDirectory(loaded.LastGameDirectory)
-                : null;
-            var steamStatus = SteamLaunchOptionsService.CheckStatus(found ?? nativeDir ?? loaded.LastGameDirectory);
-            return (loaded, found, nativeDir, steamStatus);
-        });
+        _settings = await Task.Run(() => _settingsStore.Load());
+        GameDirectory = _settings.LastGameDirectory ?? string.Empty;
 
-        _settings = settings;
-        _detectedNativeLinuxDirectory = nativeLinuxDir;
-        ApplyLinuxLaunchStatus(linuxStatus, isInitialLoad: true);
-
-        if (!string.IsNullOrWhiteSpace(detected))
-        {
-            await SetGameDirectoryAsync(detected, persist: true);
-        }
-        else
-        {
-            await SetGameDirectoryAsync(nativeLinuxDir ?? _settings.LastGameDirectory ?? string.Empty, persist: false);
-        }
-
-        await RefreshAllAsync();
+        await RefreshAllInternalAsync(isInitialLoad: true);
     }
 
     partial void OnIsBusyChanged(bool value) => NotifyAllCommandStates();
@@ -246,7 +225,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         await RefreshLocalModStatesAsync();
     }
 
-    private async Task RefreshLocalModStatesAsync()
+    private async Task RefreshLocalModStatesAsync(bool isInitialLoad = false)
     {
         var candidateDir = !string.IsNullOrWhiteSpace(GameDirectory) ? GameDirectory : _settings.LastGameDirectory;
         var modSnapshots = Mods.ToList();
@@ -290,7 +269,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         GameDirectory = resolvedDir;
         IsGameDirectoryValid = dirValid;
         _detectedNativeLinuxDirectory = nativeLinuxDir;
-        ApplyLinuxLaunchStatus(linuxStatus, isInitialLoad: false);
+        ApplyLinuxLaunchStatus(linuxStatus, isInitialLoad);
 
         IsBepInExInstalled = bepInExInstalled;
         foreach (var mod in modSnapshots)
@@ -337,7 +316,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task RefreshAllAsync()
+    public Task RefreshAllAsync() => RefreshAllInternalAsync(isInitialLoad: false);
+
+    private async Task RefreshAllInternalAsync(bool isInitialLoad)
     {
         if (IsBusy)
             return;
@@ -363,7 +344,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 Mods.Add(item);
             }
 
-            await RefreshLocalModStatesAsync();
+            await RefreshLocalModStatesAsync(isInitialLoad);
 
             var releasesResult = await _releaseService.Value.FetchAllAsync(catalogResult.Mods, AppVersion);
 

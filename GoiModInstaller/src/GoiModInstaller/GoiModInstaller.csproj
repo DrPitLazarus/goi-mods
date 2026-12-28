@@ -20,6 +20,13 @@
     <StripSymbols>true</StripSymbols>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <NativeDebugSymbols>false</NativeDebugSymbols>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
   </ItemGroup>
@@ -34,5 +41,21 @@
   <ItemGroup>
     <ProjectReference Include="..\GoiModInstaller.Core\GoiModInstaller.Core.csproj" />
   </ItemGroup>
+
+  <!-- Windows uses Win32RenderingMode.Software, so ANGLE's av_libglesv2.dll (~5 MB) is unused. -->
+  <Target Name="RemoveUnusedAngleNativeDll" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(Filename)%(Extension)' == 'av_libglesv2.dll'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Remove NativeAOT-emitted symbol files from Release publish output. -->
+  <Target Name="CleanReleasePublishSymbols" AfterTargets="Publish" Condition="'$(Configuration)' == 'Release'">
+    <ItemGroup>
+      <PublishSymbolFiles Include="$(PublishDir)*.pdb;$(PublishDir)*.dbg" />
+    </ItemGroup>
+    <Delete Files="@(PublishSymbolFiles)" />
+  </Target>
 
 </Project>

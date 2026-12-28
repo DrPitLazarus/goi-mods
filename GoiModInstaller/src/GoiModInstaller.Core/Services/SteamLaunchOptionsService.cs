@@ -253,7 +253,8 @@ public static partial class SteamLaunchOptionsService
         }
 
         var configuredLocal = new List<string>();
-        var unconfiguredLocal = new List<string>();
+        var unconfiguredWithApp = new List<string>();
+        var unconfiguredWithoutApp = new List<string>();
 
         foreach (var file in localConfigFiles)
         {
@@ -263,15 +264,29 @@ public static partial class SteamLaunchOptionsService
                 var allConfigured = targetAppIds.All(appId =>
                     HasVersionDllOverride(ReadLaunchOptions(content, appId)));
                 if (allConfigured)
+                {
                     configuredLocal.Add(file);
+                }
+                else if (targetAppIds.Any(appId => HasAppBlock(content, appId)))
+                {
+                    unconfiguredWithApp.Add(file);
+                }
                 else
-                    unconfiguredLocal.Add(file);
+                {
+                    unconfiguredWithoutApp.Add(file);
+                }
             }
             catch
             {
-                unconfiguredLocal.Add(file);
+                unconfiguredWithApp.Add(file);
             }
         }
+
+        // If at least one Steam account already has GoI configured and no other account with a GoI
+        // app entry is missing it, ignore unrelated alt accounts that have never played GoI.
+        var unconfiguredLocal = configuredLocal.Count > 0 && unconfiguredWithApp.Count == 0
+            ? new List<string>()
+            : unconfiguredWithApp.Concat(unconfiguredWithoutApp).ToList();
 
         var unconfiguredProton = new List<string>();
         string? detectedProtonTool = null;
