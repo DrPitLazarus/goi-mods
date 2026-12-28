@@ -133,12 +133,18 @@
               CornerRadius="5"
               Padding="12,10">
         <StackPanel Spacing="6">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Grid.Column="0"
-                       Text="Linux / Steam Deck (Proton) Setup Required"
-                       FontSize="13"
-                       FontWeight="SemiBold"
-                       Foreground="{StaticResource GoiBrassBrush}" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <TextBlock Text="Linux / Steam Deck (Proton) Setup"
+                         FontSize="13"
+                         FontWeight="SemiBold"
+                         Foreground="{StaticResource GoiBrassBrush}" />
+              <TextBlock IsVisible="{Binding IsLinux}"
+                         Text="{Binding LinuxLaunchOptionStatusText}"
+                         FontSize="12"
+                         VerticalAlignment="Center"
+                         Foreground="{StaticResource GoiLinkBrush}" />
+            </StackPanel>
             <Button Grid.Column="1"
                     Classes="goi-link"
                     Content="Hide"
@@ -146,12 +152,12 @@
                     Command="{Binding ToggleLinuxHelperCommand}" />
           </Grid>
 
-          <TextBlock Text="In Steam -> Right-click Guns of Icarus Online -> Properties -> General -> Launch Options, paste:"
+          <TextBlock Text="In Steam -> Right-click Guns of Icarus Online -> Properties -> General -> Launch Options, paste (or click Set in Steam with Steam closed):"
                      FontSize="12"
                      TextWrapping="Wrap"
                      Foreground="{StaticResource GoiParchmentBrush}" />
 
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
             <Border Grid.Column="0"
                     Background="{StaticResource GoiBgBrush}"
                     BorderBrush="{StaticResource GoiBorderBrush}"
@@ -164,11 +170,20 @@
                                    Foreground="{StaticResource GoiLinkBrush}" />
             </Border>
             <Button Grid.Column="1"
-                    Classes="goi-primary"
+                    Classes="goi-secondary"
                     Content="{Binding CopyLaunchOptionsText}"
                     Padding="10,5"
                     FontSize="12"
                     Command="{Binding CopyLinuxLaunchOptionsCommand}" />
+            <Button Grid.Column="2"
+                    Classes="goi-primary"
+                    Content="Set in Steam"
+                    Padding="10,5"
+                    FontSize="12"
+                    IsVisible="{Binding IsLinux}"
+                    IsEnabled="{Binding CanApplyLinuxLaunchOption}"
+                    Command="{Binding ApplyLinuxLaunchOptionsCommand}"
+                    ToolTip.Tip="Automatically configures WINEDLLOVERRIDES (localconfig.vdf) and Proton compatibility (config.vdf) — close Steam first" />
           </Grid>
 
           <TextBlock Text="Also under Compatibility, enable 'Force the use of a specific Steam Play compatibility tool' and select Proton Stable."

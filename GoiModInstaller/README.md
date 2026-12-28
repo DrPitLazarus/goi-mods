@@ -32,7 +32,8 @@ Download the archive for your OS from the [Releases page](https://github.com/DrP
      ```
      WINEDLLOVERRIDES="version=n,b" %command%
      ```
-   - Under **Compatibility**, enable **Force the use of a specific Steam Play compatibility tool** and select **Proton Stable** (the installer also provides a one-click copy button for this).
+   - Under **Compatibility**, enable **Force the use of a specific Steam Play compatibility tool** and select **Proton Stable**.
+   - *(The installer automatically detects whether both the launch option in `localconfig.vdf` and Proton compatibility in `config.vdf` are configured, hides the banner once both are set, and includes a one-click **Set in Steam** button when Steam is closed.)*
 
 ### macOS (`GoiModInstaller-osx-arm64.zip` / `GoiModInstaller-osx-x64.zip`)
 1. Extract the `.zip` archive to get `GoiModInstaller.app`.

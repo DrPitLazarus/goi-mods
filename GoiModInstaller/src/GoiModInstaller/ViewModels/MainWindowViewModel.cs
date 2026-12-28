@@ -22,10 +22,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private readonly Lazy<GitHubReleaseService> _releaseService;
     private readonly Lazy<ModInstallerService> _installerService;
     private InstallerSettings _settings = new();
+    private SteamLaunchOptionStatus _linuxLaunchStatus = new(SteamLaunchOptionState.NotApplicable, [], [], [], [], [], null);
+    private bool _userToggledLinuxBanner;
 
     public string AppVersion { get; }
     public string WindowTitle => $"GoI Mod Installer v{AppVersion}";
     public string LinuxLaunchOptionsText => LinuxLaunchOptions;
+    public bool IsLinux => OperatingSystem.IsLinux();
 
     public ObservableCollection<ModItemViewModel> Mods { get; } = [];
 
@@ -60,6 +63,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private string _copyLaunchOptionsText = "Copy Launch Option";
 
     [ObservableProperty]
+    private bool _isLinuxLaunchOptionConfigured;
+
+    [ObservableProperty]
+    private string _linuxLaunchOptionStatusText = string.Empty;
+
+    [ObservableProperty]
     private bool _hasInstallerUpdate;
 
     [ObservableProperty]
@@ -76,12 +85,26 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public string GameDirectoryDisplay =>
         string.IsNullOrWhiteSpace(GameDirectory) ? "Not selected — click Browse..." : GameDirectory;
 
-    public string BepInExStatusText =>
-        !IsGameDirectoryValid
-            ? "Game folder not found"
-            : IsBepInExInstalled
+    public string BepInExStatusText
+    {
+        get
+        {
+            if (!IsGameDirectoryValid)
+                return "Game folder not found";
+
+            var bepText = IsBepInExInstalled
                 ? "BepInEx: Installed"
                 : "BepInEx: Not installed (bundled automatically with mods)";
+
+            if (IsLinux && !string.IsNullOrWhiteSpace(LinuxLaunchOptionStatusText))
+                return $"{bepText}   •   {LinuxLaunchOptionStatusText}";
+
+            return bepText;
+        }
+    }
+
+    public bool CanApplyLinuxLaunchOption =>
+        IsLinux && !IsBusy && !IsLinuxLaunchOptionConfigured && _linuxLaunchStatus.HasAnySteamFiles;
 
     public bool CanUninstallBepInEx => !IsBusy && IsGameDirectoryValid && IsBepInExInstalled;
     public bool CanOpenGameDirectory => IsGameDirectoryValid && Directory.Exists(GameDirectory);
@@ -125,15 +148,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
         // Yield once so Avalonia finishes painting the first window frame before doing any I/O.
         await Task.Yield();
 
-        var (settings, detected) = await Task.Run(() =>
+        var (settings, detected, linuxStatus) = await Task.Run(() =>
         {
             var loaded = _settingsStore.Load();
             var found = GameDirectoryLocator.DetectGameDirectory(loaded.LastGameDirectory);
-            return (loaded, found);
+            var steamStatus = SteamLaunchOptionsService.CheckStatus();
+            return (loaded, found, steamStatus);
         });
 
         _settings = settings;
-        ShowLinuxHelper = OperatingSystem.IsLinux() && !_settings.DismissedLinuxBanner;
+        ApplyLinuxLaunchStatus(linuxStatus, isInitialLoad: true);
 
         if (!string.IsNullOrWhiteSpace(detected))
         {
@@ -180,6 +204,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(GameDirectoryDisplay));
         OnPropertyChanged(nameof(BepInExStatusText));
+        OnPropertyChanged(nameof(CanApplyLinuxLaunchOption));
         OnPropertyChanged(nameof(CanUninstallBepInEx));
         OnPropertyChanged(nameof(CanOpenGameDirectory));
         OnPropertyChanged(nameof(UpdatableCount));
@@ -221,15 +246,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var dirValid = IsGameDirectoryValid;
         var modSnapshots = Mods.ToList();
 
-        var (bepInExInstalled, states) = await Task.Run(() =>
+        var (bepInExInstalled, states, linuxStatus) = await Task.Run(() =>
         {
+            var steamStatus = SteamLaunchOptionsService.CheckStatus();
             if (!dirValid)
             {
                 var empty = modSnapshots.ToDictionary(
                     m => m.Definition.Id,
                     _ => new ModInstallState(false, false, null, []),
                     StringComparer.OrdinalIgnoreCase);
-                return (false, empty);
+                return (false, empty, steamStatus);
             }
 
             var hasBep = ModInstallerService.IsBepInExInstalled(currentDir);
@@ -238,8 +264,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             {
                 map[mod.Definition.Id] = ModInstallerService.InspectModState(currentDir, mod.Definition);
             }
-            return (hasBep, map);
+            return (hasBep, map, steamStatus);
         });
+
+        ApplyLinuxLaunchStatus(linuxStatus, isInitialLoad: false);
 
         IsBepInExInstalled = bepInExInstalled;
         foreach (var mod in modSnapshots)
@@ -249,6 +277,40 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         NotifyAllCommandStates();
+    }
+
+    private void ApplyLinuxLaunchStatus(SteamLaunchOptionStatus status, bool isInitialLoad)
+    {
+        _linuxLaunchStatus = status;
+        IsLinuxLaunchOptionConfigured = status.State == SteamLaunchOptionState.Configured;
+
+        if (status.State == SteamLaunchOptionState.Configured)
+        {
+            var toolLabel = string.IsNullOrWhiteSpace(status.DetectedProtonTool) ? "Proton" : status.DetectedProtonTool;
+            LinuxLaunchOptionStatusText = $"Proton Setup: Configured ✓ ({toolLabel} + WINEDLLOVERRIDES)";
+        }
+        else if (status.State == SteamLaunchOptionState.NotConfigured)
+        {
+            if (status.IsLaunchOptionConfigured && !status.IsProtonConfigured)
+                LinuxLaunchOptionStatusText = "Proton Setup: Launch option set, Proton runtime not forced";
+            else if (!status.IsLaunchOptionConfigured && status.IsProtonConfigured)
+                LinuxLaunchOptionStatusText = $"Proton Setup: Proton set ({status.DetectedProtonTool}), launch option missing";
+            else
+                LinuxLaunchOptionStatusText = "Proton Setup: Launch option & Proton runtime not set";
+        }
+        else if (status.State == SteamLaunchOptionState.NotFound)
+        {
+            LinuxLaunchOptionStatusText = "Proton Setup: Steam config not found";
+        }
+        else
+        {
+            LinuxLaunchOptionStatusText = string.Empty;
+        }
+
+        if (IsLinux && (isInitialLoad || !_userToggledLinuxBanner))
+        {
+            ShowLinuxHelper = !IsLinuxLaunchOptionConfigured && !_settings.DismissedLinuxBanner;
+        }
     }
 
     [RelayCommand]
@@ -380,11 +442,78 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void ToggleLinuxHelper()
     {
+        _userToggledLinuxBanner = true;
         ShowLinuxHelper = !ShowLinuxHelper;
-        if (OperatingSystem.IsLinux())
+        if (OperatingSystem.IsLinux() && !IsLinuxLaunchOptionConfigured)
         {
             _settings.DismissedLinuxBanner = !ShowLinuxHelper;
             _settingsStore.Save(_settings);
+        }
+    }
+
+    [RelayCommand]
+    private async Task ApplyLinuxLaunchOptionsAsync()
+    {
+        if (!IsLinux || IsBusy)
+            return;
+
+        if (SteamLaunchOptionsService.IsSteamRunning())
+        {
+            StatusMessage = "ERROR: Steam is currently running — please exit Steam completely first (Steam overwrites launch options on exit), then click Set in Steam again.";
+            return;
+        }
+
+        var localTargets = _linuxLaunchStatus.UnconfiguredFiles;
+        var protonTargets = _linuxLaunchStatus.UnconfiguredProtonFiles;
+
+        if (localTargets.Count == 0 && protonTargets.Count == 0)
+        {
+            StatusMessage = "Steam launch option and Proton compatibility are already configured.";
+            return;
+        }
+
+        var allTargetPaths = localTargets.Concat(protonTargets).ToList();
+        var actions = new List<string>();
+        if (localTargets.Count > 0)
+            actions.Add("• Set Launch Options to include WINEDLLOVERRIDES=\"version=n,b\" %command% (preserving existing options)");
+        if (protonTargets.Count > 0)
+            actions.Add("• Enable Proton compatibility for Guns of Icarus Online in config.vdf (using your default Proton or proton_experimental)");
+
+        var dialog = new ConfirmDialog(
+            title: "Configure Steam for Proton Automatically",
+            message:
+                "This will update your Steam config file(s):\n" +
+                string.Join("\n", actions) + "\n\n" +
+                "Backups (.goimodinstaller.bak) will be saved automatically. Make sure Steam is completely closed first. " +
+                "(If the game was on the native Linux build, Steam will download the Windows files when you next open Steam.)",
+            targetPath: string.Join(Environment.NewLine, allTargetPaths),
+            confirmButtonText: "Set in Steam",
+            isDanger: false);
+
+        var confirm = await dialog.ShowDialog<ConfirmDialogResult?>(_ownerWindow);
+        if (confirm is not { Confirmed: true })
+            return;
+
+        IsBusy = true;
+        StatusMessage = "Updating Steam Proton configuration...";
+
+        try
+        {
+            var result = await Task.Run(() => SteamLaunchOptionsService.ApplyToSteamConfigs(localTargets, protonTargets));
+            StatusMessage = result.Message;
+
+            var refreshedStatus = await Task.Run(() => SteamLaunchOptionsService.CheckStatus());
+            _userToggledLinuxBanner = false;
+            ApplyLinuxLaunchStatus(refreshedStatus, isInitialLoad: false);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"ERROR updating Steam config: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+            NotifyAllCommandStates();
         }
     }
 

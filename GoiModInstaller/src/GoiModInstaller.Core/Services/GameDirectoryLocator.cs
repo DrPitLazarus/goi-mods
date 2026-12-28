@@ -158,7 +158,7 @@ public static partial class GameDirectoryLocator
 
     private static string UnescapeVdfPath(string raw) => raw.Replace(@"\\", @"\").Trim();
 
-    private static IEnumerable<string> GetPlatformSteamRoots()
+    public static IEnumerable<string> GetPlatformSteamRoots()
     {
         if (OperatingSystem.IsWindows())
         {
