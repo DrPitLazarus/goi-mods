@@ -20,10 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
@@ -31,32 +31,29 @@ jobs:
         run: dotnet test GoiModInstaller/GoiModInstaller.sln --configuration Release --verbosity normal
 
   build:
-    name: Build (${{ matrix.rid }})
+    name: Build (${{ matrix.label }})
     needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            rid: win-x64
-            archive: GoiModInstaller-win-x64.zip
-          - os: ubuntu-latest
-            rid: linux-x64
-            archive: GoiModInstaller-linux-x64.tar.gz
-          - os: macos-latest
-            rid: osx-arm64
-            archive: GoiModInstaller-osx-arm64.zip
-          - os: macos-latest
-            rid: osx-x64
-            archive: GoiModInstaller-osx-x64.zip
+          - label: win-x64
+            os: windows-latest
+            rids: win-x64
+          - label: linux-x64
+            os: ubuntu-latest
+            rids: linux-x64
+          - label: macos (arm64 + x64)
+            os: macos-latest
+            rids: osx-arm64 osx-x64
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
@@ -78,46 +75,52 @@ jobs:
           echo "value=${VER}" >> "$GITHUB_OUTPUT"
           echo "Building GoiModInstaller version ${VER}"
 
-      - name: Publish NativeAOT (${{ matrix.rid }})
-        run: >
-          dotnet publish GoiModInstaller/src/GoiModInstaller/GoiModInstaller.csproj
-          -c Release
-          -r ${{ matrix.rid }}
-          -p:Version=${{ steps.version.outputs.value }}
-          -o publish/${{ matrix.rid }}
-
-      - name: Package Windows Archive
+      - name: Publish & Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $outDir = "dist"
-          New-Item -ItemType Directory -Force $outDir | Out-Null
-          Remove-Item "publish\${{ matrix.rid }}\*.pdb" -ErrorAction SilentlyContinue
-          Remove-Item "publish\${{ matrix.rid }}\*.dbg" -ErrorAction SilentlyContinue
-          Remove-Item "publish\${{ matrix.rid }}\av_libglesv2.dll" -ErrorAction SilentlyContinue
-          Compress-Archive -Path "publish\${{ matrix.rid }}\*" -DestinationPath "$outDir\${{ matrix.archive }}" -Force
+          $ver = "${{ steps.version.outputs.value }}"
+          $rid = "win-x64"
+          dotnet publish GoiModInstaller/src/GoiModInstaller/GoiModInstaller.csproj -c Release -r $rid -p:Version=$ver -o "publish\$rid"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Remove-Item "publish\$rid\*.pdb" -ErrorAction SilentlyContinue
+          Remove-Item "publish\$rid\*.dbg" -ErrorAction SilentlyContinue
+          Remove-Item "publish\$rid\av_libglesv2.dll" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "publish\$rid\*" -DestinationPath "dist\GoiModInstaller-$rid.zip" -Force
 
-      - name: Package Linux Archive
+      - name: Publish & Package Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          mkdir -p dist staging/GoiModInstaller-${{ matrix.rid }}
-          rm -f publish/${{ matrix.rid }}/*.dbg publish/${{ matrix.rid }}/*.pdb
-          cp -a publish/${{ matrix.rid }}/. staging/GoiModInstaller-${{ matrix.rid }}/
-          chmod +x staging/GoiModInstaller-${{ matrix.rid }}/GoiModInstaller
-          tar -czf dist/${{ matrix.archive }} -C staging GoiModInstaller-${{ matrix.rid }}
+          set -euo pipefail
+          VER="${{ steps.version.outputs.value }}"
+          RID="linux-x64"
+          dotnet publish GoiModInstaller/src/GoiModInstaller/GoiModInstaller.csproj -c Release -r "$RID" -p:Version="$VER" -o "publish/$RID"
+          mkdir -p dist "staging/GoiModInstaller-$RID"
+          rm -f "publish/$RID"/*.dbg "publish/$RID"/*.pdb
+          cp -a "publish/$RID/." "staging/GoiModInstaller-$RID/"
+          chmod +x "staging/GoiModInstaller-$RID/GoiModInstaller"
+          tar -czf "dist/GoiModInstaller-$RID.tar.gz" -C staging "GoiModInstaller-$RID"
 
-      - name: Package macOS App Bundle
+      - name: Publish & Package macOS (arm64 + x64)
         if: runner.os == 'macOS'
         shell: bash
         run: |
+          set -euo pipefail
           VER="${{ steps.version.outputs.value }}"
-          APP_DIR="staging/GoiModInstaller.app"
-          mkdir -p dist "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
-          rm -rf publish/${{ matrix.rid }}/*.dsym publish/${{ matrix.rid }}/*.dSYM publish/${{ matrix.rid }}/*.pdb
-          cp -a publish/${{ matrix.rid }}/. "${APP_DIR}/Contents/MacOS/"
-          chmod +x "${APP_DIR}/Contents/MacOS/GoiModInstaller"
-          cat > "${APP_DIR}/Contents/Info.plist" <<EOF
+          mkdir -p dist
+          for RID in ${{ matrix.rids }}; do
+            echo "=== Publishing $RID ==="
+            dotnet publish GoiModInstaller/src/GoiModInstaller/GoiModInstaller.csproj -c Release -r "$RID" -p:Version="$VER" -o "publish/$RID"
+            STAGE="staging/$RID"
+            APP_DIR="$STAGE/GoiModInstaller.app"
+            rm -rf "$STAGE"
+            mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+            rm -rf "publish/$RID"/*.dsym "publish/$RID"/*.dSYM "publish/$RID"/*.pdb
+            cp -a "publish/$RID/." "$APP_DIR/Contents/MacOS/"
+            chmod +x "$APP_DIR/Contents/MacOS/GoiModInstaller"
+            cat > "$APP_DIR/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -141,13 +144,14 @@ jobs:
           </dict>
           </plist>
           EOF
-          (cd staging && zip -r "../dist/${{ matrix.archive }}" GoiModInstaller.app)
+            (cd "$STAGE" && zip -r "../../dist/GoiModInstaller-$RID.zip" GoiModInstaller.app)
+          done
 
-      - name: Upload Build Artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.rid }}
-          path: dist/${{ matrix.archive }}
+          name: build-${{ runner.os }}
+          path: dist/*
 
   release:
     name: Create GitHub Release
@@ -156,13 +160,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#GoiModInstaller@}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "${{ github.repository }}" \
+              --title "GoI Mod Installer v${VER}" \
+              --generate-notes
+          fi

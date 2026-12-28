@@ -186,7 +186,7 @@
                     ToolTip.Tip="Automatically configures WINEDLLOVERRIDES (localconfig.vdf) and Proton compatibility (config.vdf) — close Steam first" />
           </Grid>
 
-          <TextBlock Text="Also under Compatibility, enable 'Force the use of a specific Steam Play compatibility tool' and select Proton Stable."
+          <TextBlock Text="Also under Compatibility, make sure Proton Stable is selected."
                      FontSize="11.5"
                      TextWrapping="Wrap"
                      Foreground="{StaticResource GoiMutedTextBrush}" />

@@ -22,7 +22,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private readonly Lazy<GitHubReleaseService> _releaseService;
     private readonly Lazy<ModInstallerService> _installerService;
     private InstallerSettings _settings = new();
-    private SteamLaunchOptionStatus _linuxLaunchStatus = new(SteamLaunchOptionState.NotApplicable, [], [], [], [], [], null);
+    private SteamLaunchOptionStatus _linuxLaunchStatus = new(SteamLaunchOptionState.NotApplicable, [], [], [], [], [], null, []);
     private bool _userToggledLinuxBanner;
 
     public string AppVersion { get; }
@@ -152,7 +152,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             var loaded = _settingsStore.Load();
             var found = GameDirectoryLocator.DetectGameDirectory(loaded.LastGameDirectory);
-            var steamStatus = SteamLaunchOptionsService.CheckStatus();
+            var steamStatus = SteamLaunchOptionsService.CheckStatus(found ?? loaded.LastGameDirectory);
             return (loaded, found, steamStatus);
         });
 
@@ -248,7 +248,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         var (bepInExInstalled, states, linuxStatus) = await Task.Run(() =>
         {
-            var steamStatus = SteamLaunchOptionsService.CheckStatus();
+            var steamStatus = SteamLaunchOptionsService.CheckStatus(dirValid ? currentDir : null);
             if (!dirValid)
             {
                 var empty = modSnapshots.ToDictionary(
@@ -473,11 +473,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var allTargetPaths = localTargets.Concat(protonTargets).ToList();
+        var appLabels = string.Join(" and ", _linuxLaunchStatus.TargetAppIds.Select(SteamLaunchOptionsService.FormatAppLabel));
         var actions = new List<string>();
         if (localTargets.Count > 0)
-            actions.Add("• Set Launch Options to include WINEDLLOVERRIDES=\"version=n,b\" %command% (preserving existing options)");
+            actions.Add($"• Set Launch Options for {appLabels} to include WINEDLLOVERRIDES=\"version=n,b\" %command% (preserving existing options)");
         if (protonTargets.Count > 0)
-            actions.Add("• Enable Proton compatibility for Guns of Icarus Online in config.vdf (using your default Proton or proton_experimental)");
+            actions.Add($"• Enable Proton compatibility for {appLabels} in config.vdf (using your default Proton or proton_experimental)");
 
         var dialog = new ConfirmDialog(
             title: "Configure Steam for Proton Automatically",
@@ -499,10 +500,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         try
         {
-            var result = await Task.Run(() => SteamLaunchOptionsService.ApplyToSteamConfigs(localTargets, protonTargets));
+            var targetAppIds = _linuxLaunchStatus.TargetAppIds;
+            var currentDir = IsGameDirectoryValid ? GameDirectory : null;
+            var result = await Task.Run(() => SteamLaunchOptionsService.ApplyToSteamConfigs(localTargets, protonTargets, targetAppIds));
             StatusMessage = result.Message;
 
-            var refreshedStatus = await Task.Run(() => SteamLaunchOptionsService.CheckStatus());
+            var refreshedStatus = await Task.Run(() => SteamLaunchOptionsService.CheckStatus(currentDir));
             _userToggledLinuxBanner = false;
             ApplyLinuxLaunchStatus(refreshedStatus, isInitialLoad: false);
         }

@@ -178,23 +178,25 @@ public class SteamLaunchOptionsServiceTests
 
         try
         {
-            var before = SteamLaunchOptionsService.CheckStatus([tempSteam]);
+            var before = SteamLaunchOptionsService.CheckStatus(steamRootsOverride: [tempSteam]);
             Assert.Equal(SteamLaunchOptionState.NotConfigured, before.State);
             Assert.False(before.IsLaunchOptionConfigured);
             Assert.False(before.IsProtonConfigured);
             Assert.Single(before.UnconfiguredFiles);
             Assert.Single(before.UnconfiguredProtonFiles);
+            Assert.Equal([SteamLaunchOptionsService.GoiOnlineAppId], before.TargetAppIds);
 
             var apply = SteamLaunchOptionsService.ApplyToSteamConfigs(
                 before.UnconfiguredFiles,
                 before.UnconfiguredProtonFiles,
+                before.TargetAppIds,
                 skipSteamRunningCheck: true);
             Assert.True(apply.Success);
             Assert.Equal(2, apply.UpdatedFileCount);
             Assert.True(File.Exists(localVdfPath + ".goimodinstaller.bak"));
             Assert.True(File.Exists(globalVdfPath + ".goimodinstaller.bak"));
 
-            var after = SteamLaunchOptionsService.CheckStatus([tempSteam]);
+            var after = SteamLaunchOptionsService.CheckStatus(steamRootsOverride: [tempSteam]);
             Assert.Equal(SteamLaunchOptionState.Configured, after.State);
             Assert.True(after.IsLaunchOptionConfigured);
             Assert.True(after.IsProtonConfigured);
@@ -302,5 +304,125 @@ public class SteamLaunchOptionsServiceTests
             "proton_9");
 
         Assert.Equal("proton_9", SteamLaunchOptionsService.ReadProtonCompatTool(updated, SteamLaunchOptionsService.GoiOnlineAppId));
+    }
+
+    [Fact]
+    public void AllianceOnlyInstallation_DetectsAndConfiguresApp608800InBothVdfs()
+    {
+        const string allianceLocalVdf = """
+        "UserLocalConfigStore"
+        {
+        	"Software"
+        	{
+        		"Valve"
+        		{
+        			"Steam"
+        			{
+        				"apps"
+        				{
+        					"608800"
+        					{
+        						"LastPlayed"		"1735000000"
+        					}
+        				}
+        			}
+        		}
+        	}
+        }
+        """;
+
+        const string globalConfigVdf = """
+        "InstallConfigStore"
+        {
+        	"Software"
+        	{
+        		"Valve"
+        		{
+        			"Steam"
+        			{
+        				"CompatToolMapping"
+        				{
+        					"0"
+        					{
+        						"name"		"proton_9"
+        						"config"		""
+        						"priority"		"75"
+        					}
+        				}
+        			}
+        		}
+        	}
+        }
+        """;
+
+        var tempSteam = Path.Combine(Path.GetTempPath(), $"goi_alliance_{Guid.NewGuid():N}");
+        var steamApps = Path.Combine(tempSteam, "steamapps");
+        var gameDir = Path.Combine(steamApps, "common", "Guns of Icarus Online");
+        var userConfigDir = Path.Combine(tempSteam, "userdata", "99999", "config");
+        var steamConfigDir = Path.Combine(tempSteam, "config");
+        Directory.CreateDirectory(gameDir);
+        Directory.CreateDirectory(userConfigDir);
+        Directory.CreateDirectory(steamConfigDir);
+
+        File.WriteAllText(Path.Combine(steamApps, "appmanifest_608800.acf"), "\"AppState\" {}");
+        var localVdfPath = Path.Combine(userConfigDir, "localconfig.vdf");
+        var globalVdfPath = Path.Combine(steamConfigDir, "config.vdf");
+        File.WriteAllText(localVdfPath, allianceLocalVdf);
+        File.WriteAllText(globalVdfPath, globalConfigVdf);
+
+        try
+        {
+            var before = SteamLaunchOptionsService.CheckStatus(gameDir, [tempSteam]);
+            Assert.Equal([SteamLaunchOptionsService.GoiAllianceAppId], before.TargetAppIds);
+            Assert.Equal(SteamLaunchOptionState.NotConfigured, before.State);
+
+            var apply = SteamLaunchOptionsService.ApplyToSteamConfigs(
+                before.UnconfiguredFiles,
+                before.UnconfiguredProtonFiles,
+                before.TargetAppIds,
+                skipSteamRunningCheck: true);
+            Assert.True(apply.Success);
+            Assert.Equal(2, apply.UpdatedFileCount);
+
+            var after = SteamLaunchOptionsService.CheckStatus(gameDir, [tempSteam]);
+            Assert.Equal(SteamLaunchOptionState.Configured, after.State);
+            Assert.Equal("proton_9", after.DetectedProtonTool);
+
+            // Verify 608800 was written to both files and 209080 was NOT needlessly added.
+            var updatedLocal = File.ReadAllText(localVdfPath);
+            var updatedGlobal = File.ReadAllText(globalVdfPath);
+            Assert.True(SteamLaunchOptionsService.HasVersionDllOverride(
+                SteamLaunchOptionsService.ReadLaunchOptions(updatedLocal, SteamLaunchOptionsService.GoiAllianceAppId)));
+            Assert.Equal("proton_9",
+                SteamLaunchOptionsService.ReadProtonCompatTool(updatedGlobal, SteamLaunchOptionsService.GoiAllianceAppId));
+            Assert.False(SteamLaunchOptionsService.HasAppBlock(updatedLocal, SteamLaunchOptionsService.GoiOnlineAppId));
+        }
+        finally
+        {
+            Directory.Delete(tempSteam, true);
+        }
+    }
+
+    [Fact]
+    public void BothOnlineAndAllianceInstalled_DetectsAndConfiguresBothAppIds()
+    {
+        var tempSteam = Path.Combine(Path.GetTempPath(), $"goi_both_{Guid.NewGuid():N}");
+        var steamApps = Path.Combine(tempSteam, "steamapps");
+        var gameDir = Path.Combine(steamApps, "common", "Guns of Icarus Online");
+        Directory.CreateDirectory(gameDir);
+        File.WriteAllText(Path.Combine(steamApps, "appmanifest_209080.acf"), "\"AppState\" {}");
+        File.WriteAllText(Path.Combine(steamApps, "appmanifest_608800.acf"), "\"AppState\" {}");
+
+        try
+        {
+            var targets = SteamLaunchOptionsService.ResolveTargetAppIds(gameDir);
+            Assert.Equal(
+                [SteamLaunchOptionsService.GoiOnlineAppId, SteamLaunchOptionsService.GoiAllianceAppId],
+                targets);
+        }
+        finally
+        {
+            Directory.Delete(tempSteam, true);
+        }
     }
 }

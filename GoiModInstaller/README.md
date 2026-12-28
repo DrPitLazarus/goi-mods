@@ -20,19 +20,14 @@ Download the archive for your OS from the [Releases page](https://github.com/DrP
 2. Run `GoiModInstaller.exe`.
 
 ### Linux & Steam Deck (`GoiModInstaller-linux-x64.tar.gz`)
-1. Extract the archive:
-   ```bash
-   tar -xzf GoiModInstaller-linux-x64.tar.gz
-   cd GoiModInstaller-linux-x64
-   chmod +x GoiModInstaller
-   ./GoiModInstaller
-   ```
-2. **Required Steam Proton launch option**:
+1. Extract the `.tar.gz` archive to any folder.
+2. Run `GoiModInstaller` (double-click in your file manager, or `./GoiModInstaller` in a terminal; if your extractor didn't preserve permissions, run `chmod +x GoiModInstaller` first).
+3. **Required Steam Proton setup** *(can also be applied automatically via the installer's **Set in Steam** button with Steam closed)*:
    - In Steam, right-click **Guns of Icarus Online** -> **Properties** -> **General** -> **Launch Options** and add:
      ```
      WINEDLLOVERRIDES="version=n,b" %command%
      ```
-   - Under **Compatibility**, enable **Force the use of a specific Steam Play compatibility tool** and select **Proton Stable**.
+   - Under **Compatibility**, select **Proton Stable**.
    - *(The installer automatically detects whether both the launch option in `localconfig.vdf` and Proton compatibility in `config.vdf` are configured, hides the banner once both are set, and includes a one-click **Set in Steam** button when Steam is closed.)*
 
 ### macOS (`GoiModInstaller-osx-arm64.zip` / `GoiModInstaller-osx-x64.zip`)

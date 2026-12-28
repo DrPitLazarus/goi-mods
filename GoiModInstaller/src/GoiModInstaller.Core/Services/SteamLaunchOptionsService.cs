@@ -19,7 +19,8 @@ public sealed record SteamLaunchOptionStatus(
     IReadOnlyList<string> UnconfiguredFiles,
     IReadOnlyList<string> SteamConfigVdfFiles,
     IReadOnlyList<string> UnconfiguredProtonFiles,
-    string? DetectedProtonTool)
+    string? DetectedProtonTool,
+    IReadOnlyList<string> TargetAppIds)
 {
     public bool IsLaunchOptionConfigured => ConfigFilesFound.Count > 0 && UnconfiguredFiles.Count == 0;
     public bool IsProtonConfigured => SteamConfigVdfFiles.Count > 0 && UnconfiguredProtonFiles.Count == 0;
@@ -159,19 +160,96 @@ public static partial class SteamLaunchOptionsService
         return results;
     }
 
-    public static SteamLaunchOptionStatus CheckStatus(IEnumerable<string>? steamRootsOverride = null)
+    /// <summary>
+    /// Determines which Guns of Icarus Steam App ID(s) are installed by checking Steam's
+    /// appmanifest_209080.acf (Online) and appmanifest_608800.acf (Alliance) files, falling back
+    /// to localconfig.vdf app blocks, and finally both App IDs if neither can be detected.
+    /// </summary>
+    public static IReadOnlyList<string> ResolveTargetAppIds(
+        string? gameDirectory,
+        IReadOnlyList<string>? localConfigFiles = null)
+    {
+        var detected = new List<string>();
+
+        // 1. Check steamapps/appmanifest_*.acf two levels up from steamapps/common/Guns of Icarus Online.
+        if (!string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            try
+            {
+                var commonDir = Directory.GetParent(Path.GetFullPath(gameDirectory));
+                var steamAppsDir = commonDir?.Parent;
+                if (steamAppsDir is not null && steamAppsDir.Exists)
+                {
+                    if (File.Exists(Path.Combine(steamAppsDir.FullName, $"appmanifest_{GoiOnlineAppId}.acf")))
+                        detected.Add(GoiOnlineAppId);
+                    if (File.Exists(Path.Combine(steamAppsDir.FullName, $"appmanifest_{GoiAllianceAppId}.acf")))
+                        detected.Add(GoiAllianceAppId);
+                }
+            }
+            catch
+            {
+                // Ignore path resolution errors and fall through.
+            }
+        }
+
+        if (detected.Count > 0)
+            return detected;
+
+        // 2. Fall back to whichever App ID(s) exist in Steam's localconfig.vdf.
+        if (localConfigFiles is not null)
+        {
+            var hasOnline = false;
+            var hasAlliance = false;
+            foreach (var file in localConfigFiles)
+            {
+                try
+                {
+                    var content = File.ReadAllText(file);
+                    if (HasAppBlock(content, GoiOnlineAppId))
+                        hasOnline = true;
+                    if (HasAppBlock(content, GoiAllianceAppId))
+                        hasAlliance = true;
+                }
+                catch
+                {
+                    // Ignore unreadable config.
+                }
+            }
+
+            if (hasOnline) detected.Add(GoiOnlineAppId);
+            if (hasAlliance) detected.Add(GoiAllianceAppId);
+        }
+
+        if (detected.Count > 0)
+            return detected;
+
+        // 3. Default to both so Online and Alliance users are both covered.
+        return [GoiOnlineAppId, GoiAllianceAppId];
+    }
+
+    public static string FormatAppLabel(string appId) => appId switch
+    {
+        GoiOnlineAppId => $"Guns of Icarus Online ({GoiOnlineAppId})",
+        GoiAllianceAppId => $"Guns of Icarus Alliance ({GoiAllianceAppId})",
+        _ => $"App {appId}"
+    };
+
+    public static SteamLaunchOptionStatus CheckStatus(
+        string? gameDirectory = null,
+        IEnumerable<string>? steamRootsOverride = null)
     {
         if (steamRootsOverride is null && !OperatingSystem.IsLinux())
         {
-            return new SteamLaunchOptionStatus(SteamLaunchOptionState.NotApplicable, [], [], [], [], [], null);
+            return new SteamLaunchOptionStatus(SteamLaunchOptionState.NotApplicable, [], [], [], [], [], null, []);
         }
 
         var localConfigFiles = FindLocalConfigFiles(steamRootsOverride);
         var steamConfigFiles = FindSteamConfigFiles(steamRootsOverride);
+        var targetAppIds = ResolveTargetAppIds(gameDirectory, localConfigFiles);
 
         if (localConfigFiles.Count == 0 && steamConfigFiles.Count == 0)
         {
-            return new SteamLaunchOptionStatus(SteamLaunchOptionState.NotFound, [], [], [], [], [], null);
+            return new SteamLaunchOptionStatus(SteamLaunchOptionState.NotFound, [], [], [], [], [], null, targetAppIds);
         }
 
         var configuredLocal = new List<string>();
@@ -182,8 +260,9 @@ public static partial class SteamLaunchOptionsService
             try
             {
                 var content = File.ReadAllText(file);
-                var existing = ReadLaunchOptions(content, GoiOnlineAppId);
-                if (HasVersionDllOverride(existing))
+                var allConfigured = targetAppIds.All(appId =>
+                    HasVersionDllOverride(ReadLaunchOptions(content, appId)));
+                if (allConfigured)
                     configuredLocal.Add(file);
                 else
                     unconfiguredLocal.Add(file);
@@ -202,15 +281,18 @@ public static partial class SteamLaunchOptionsService
             try
             {
                 var content = File.ReadAllText(file);
-                var toolName = ReadProtonCompatTool(content, GoiOnlineAppId);
-                if (IsProtonToolName(toolName))
+                var allConfigured = true;
+                foreach (var appId in targetAppIds)
                 {
-                    detectedProtonTool ??= toolName;
+                    var toolName = ReadProtonCompatTool(content, appId);
+                    if (IsProtonToolName(toolName))
+                        detectedProtonTool ??= toolName;
+                    else
+                        allConfigured = false;
                 }
-                else
-                {
+
+                if (!allConfigured)
                     unconfiguredProton.Add(file);
-                }
             }
             catch
             {
@@ -232,16 +314,19 @@ public static partial class SteamLaunchOptionsService
             unconfiguredLocal,
             steamConfigFiles,
             unconfiguredProton,
-            detectedProtonTool);
+            detectedProtonTool,
+            targetAppIds);
     }
 
     /// <summary>
     /// Updates Steam localconfig.vdf (launch options) and config.vdf (Proton CompatToolMapping)
-    /// for Guns of Icarus Online (and Alliance if present), creating .goimodinstaller.bak backups first.
+    /// for the detected Guns of Icarus App ID(s) (Online 209080, Alliance 608800, or both),
+    /// creating .goimodinstaller.bak backups first.
     /// </summary>
     public static SteamLaunchOptionApplyResult ApplyToSteamConfigs(
         IReadOnlyList<string> localConfigVdfFiles,
         IReadOnlyList<string>? steamConfigVdfFiles = null,
+        IReadOnlyList<string>? targetAppIds = null,
         bool skipSteamRunningCheck = false)
     {
         if (!skipSteamRunningCheck && IsSteamRunning())
@@ -261,6 +346,10 @@ public static partial class SteamLaunchOptionsService
                 0);
         }
 
+        var appIds = targetAppIds is { Count: > 0 }
+            ? targetAppIds
+            : [GoiOnlineAppId, GoiAllianceAppId];
+
         var updatedCount = 0;
         var errors = new List<string>();
         var protonConfigured = false;
@@ -272,11 +361,10 @@ public static partial class SteamLaunchOptionsService
             try
             {
                 var original = File.ReadAllText(file, Encoding.UTF8);
-                var updated = SetLaunchOptionsInVdf(original, GoiOnlineAppId);
-
-                if (HasAppBlock(updated, GoiAllianceAppId))
+                var updated = original;
+                foreach (var appId in appIds)
                 {
-                    updated = SetLaunchOptionsInVdf(updated, GoiAllianceAppId);
+                    updated = SetLaunchOptionsInVdf(updated, appId);
                 }
 
                 if (WriteWithBackupIfChanged(file, original, updated))
@@ -295,11 +383,10 @@ public static partial class SteamLaunchOptionsService
             {
                 var original = File.ReadAllText(file, Encoding.UTF8);
                 var preferredTool = ResolvePreferredProtonToolName(original);
-                var updated = SetProtonCompatToolInConfigVdf(original, GoiOnlineAppId, preferredTool);
-
-                if (HasCompatMappingApp(updated, GoiAllianceAppId))
+                var updated = original;
+                foreach (var appId in appIds)
                 {
-                    updated = SetProtonCompatToolInConfigVdf(updated, GoiAllianceAppId, preferredTool);
+                    updated = SetProtonCompatToolInConfigVdf(updated, appId, preferredTool);
                 }
 
                 if (WriteWithBackupIfChanged(file, original, updated))
