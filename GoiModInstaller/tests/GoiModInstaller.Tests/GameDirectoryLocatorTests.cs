@@ -48,6 +48,31 @@ public class GameDirectoryLocatorTests
 
             File.WriteAllText(Path.Combine(tempDir, GameDirectoryLocator.GameExecutableName), "mock");
             Assert.True(GameDirectoryLocator.IsValidGameDirectory(tempDir));
+            Assert.False(GameDirectoryLocator.IsNativeLinuxGameDirectory(tempDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void IsNativeLinuxGameDirectory_DetectsLinuxBuildWithoutWindowsExe()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"goi_linux_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            Assert.False(GameDirectoryLocator.IsNativeLinuxGameDirectory(tempDir));
+
+            File.WriteAllText(Path.Combine(tempDir, GameDirectoryLocator.NativeLinuxExecutable), "elf");
+            Assert.True(GameDirectoryLocator.IsNativeLinuxGameDirectory(tempDir));
+            Assert.False(GameDirectoryLocator.IsValidGameDirectory(tempDir));
+
+            // Once Steam downloads the Windows Proton build, it becomes a valid game dir (no longer native-only).
+            File.WriteAllText(Path.Combine(tempDir, GameDirectoryLocator.GameExecutableName), "pe");
+            Assert.True(GameDirectoryLocator.IsValidGameDirectory(tempDir));
+            Assert.False(GameDirectoryLocator.IsNativeLinuxGameDirectory(tempDir));
         }
         finally
         {

@@ -24,6 +24,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private InstallerSettings _settings = new();
     private SteamLaunchOptionStatus _linuxLaunchStatus = new(SteamLaunchOptionState.NotApplicable, [], [], [], [], [], null, []);
     private bool _userToggledLinuxBanner;
+    private string? _detectedNativeLinuxDirectory;
 
     public string AppVersion { get; }
     public string WindowTitle => $"GoI Mod Installer v{AppVersion}";
@@ -89,12 +90,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         get
         {
-            if (!IsGameDirectoryValid)
-                return "Game folder not found";
-
-            var bepText = IsBepInExInstalled
-                ? "BepInEx: Installed"
-                : "BepInEx: Not installed (bundled automatically with mods)";
+            var bepText = !IsGameDirectoryValid
+                ? (_detectedNativeLinuxDirectory is not null
+                    ? "Native Linux build detected (switch to Proton in Steam to install mods)"
+                    : "Game folder not found")
+                : IsBepInExInstalled
+                    ? "BepInEx: Installed"
+                    : "BepInEx: Not installed (bundled automatically with mods)";
 
             if (IsLinux && !string.IsNullOrWhiteSpace(LinuxLaunchOptionStatusText))
                 return $"{bepText}   •   {LinuxLaunchOptionStatusText}";
@@ -148,15 +150,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
         // Yield once so Avalonia finishes painting the first window frame before doing any I/O.
         await Task.Yield();
 
-        var (settings, detected, linuxStatus) = await Task.Run(() =>
+        var (settings, detected, nativeLinuxDir, linuxStatus) = await Task.Run(() =>
         {
             var loaded = _settingsStore.Load();
             var found = GameDirectoryLocator.DetectGameDirectory(loaded.LastGameDirectory);
-            var steamStatus = SteamLaunchOptionsService.CheckStatus(found ?? loaded.LastGameDirectory);
-            return (loaded, found, steamStatus);
+            var nativeDir = found is null && OperatingSystem.IsLinux()
+                ? GameDirectoryLocator.DetectNativeLinuxGameDirectory(loaded.LastGameDirectory)
+                : null;
+            var steamStatus = SteamLaunchOptionsService.CheckStatus(found ?? nativeDir ?? loaded.LastGameDirectory);
+            return (loaded, found, nativeDir, steamStatus);
         });
 
         _settings = settings;
+        _detectedNativeLinuxDirectory = nativeLinuxDir;
         ApplyLinuxLaunchStatus(linuxStatus, isInitialLoad: true);
 
         if (!string.IsNullOrWhiteSpace(detected))
@@ -165,7 +171,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
         else
         {
-            await SetGameDirectoryAsync(_settings.LastGameDirectory ?? string.Empty, persist: false);
+            await SetGameDirectoryAsync(nativeLinuxDir ?? _settings.LastGameDirectory ?? string.Empty, persist: false);
         }
 
         await RefreshAllAsync();
@@ -242,31 +248,48 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task RefreshLocalModStatesAsync()
     {
-        var currentDir = GameDirectory;
-        var dirValid = IsGameDirectoryValid;
+        var candidateDir = !string.IsNullOrWhiteSpace(GameDirectory) ? GameDirectory : _settings.LastGameDirectory;
         var modSnapshots = Mods.ToList();
 
-        var (bepInExInstalled, states, linuxStatus) = await Task.Run(() =>
+        var (resolvedDir, dirValid, nativeLinuxDir, bepInExInstalled, states, linuxStatus) = await Task.Run(() =>
         {
-            var steamStatus = SteamLaunchOptionsService.CheckStatus(dirValid ? currentDir : null);
-            if (!dirValid)
+            var validDir = GameDirectoryLocator.IsValidGameDirectory(candidateDir)
+                ? GameDirectoryLocator.GetExactPathCasing(candidateDir!)
+                : GameDirectoryLocator.DetectGameDirectory(candidateDir);
+
+            var isValid = !string.IsNullOrWhiteSpace(validDir);
+            var nativeDir = !isValid && OperatingSystem.IsLinux()
+                ? GameDirectoryLocator.DetectNativeLinuxGameDirectory(candidateDir)
+                : null;
+
+            if (isValid && !string.Equals(_settings.LastGameDirectory, validDir, StringComparison.Ordinal))
+            {
+                _settings.LastGameDirectory = validDir;
+                _settingsStore.Save(_settings);
+            }
+
+            var steamStatus = SteamLaunchOptionsService.CheckStatus(validDir ?? nativeDir ?? candidateDir);
+            if (!isValid)
             {
                 var empty = modSnapshots.ToDictionary(
                     m => m.Definition.Id,
                     _ => new ModInstallState(false, false, null, []),
                     StringComparer.OrdinalIgnoreCase);
-                return (false, empty, steamStatus);
+                return (nativeDir ?? candidateDir ?? string.Empty, false, nativeDir, false, empty, steamStatus);
             }
 
-            var hasBep = ModInstallerService.IsBepInExInstalled(currentDir);
+            var hasBep = ModInstallerService.IsBepInExInstalled(validDir);
             var map = new Dictionary<string, ModInstallState>(StringComparer.OrdinalIgnoreCase);
             foreach (var mod in modSnapshots)
             {
-                map[mod.Definition.Id] = ModInstallerService.InspectModState(currentDir, mod.Definition);
+                map[mod.Definition.Id] = ModInstallerService.InspectModState(validDir!, mod.Definition);
             }
-            return (hasBep, map, steamStatus);
+            return (validDir!, true, (string?)null, hasBep, map, steamStatus);
         });
 
+        GameDirectory = resolvedDir;
+        IsGameDirectoryValid = dirValid;
+        _detectedNativeLinuxDirectory = nativeLinuxDir;
         ApplyLinuxLaunchStatus(linuxStatus, isInitialLoad: false);
 
         IsBepInExInstalled = bepInExInstalled;
@@ -366,7 +389,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             if (!IsGameDirectoryValid)
             {
-                StatusMessage = "Game directory not found — click Browse... to select your Guns of Icarus Online folder.";
+                if (_detectedNativeLinuxDirectory is not null)
+                {
+                    StatusMessage = IsLinuxLaunchOptionConfigured
+                        ? "Native Linux build detected — open Steam to let it download the Windows (Proton) files, then click Refresh."
+                        : "Native Linux build detected — close Steam, click 'Set in Steam' above, open Steam to download the Windows (Proton) files, then click Refresh.";
+                }
+                else
+                {
+                    StatusMessage = "Game directory not found — click Browse... to select your Guns of Icarus Online folder (or click Refresh after Steam finishes downloading).";
+                }
             }
             else if (releasesResult.ErrorsByModId.Count > 0)
             {
@@ -415,6 +447,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         if (!GameDirectoryLocator.IsValidGameDirectory(selectedPath))
         {
+            if (OperatingSystem.IsLinux() && GameDirectoryLocator.IsNativeLinuxGameDirectory(selectedPath))
+            {
+                _detectedNativeLinuxDirectory = selectedPath;
+                GameDirectory = selectedPath;
+                IsGameDirectoryValid = false;
+                await RefreshLocalModStatesAsync();
+                StatusMessage = "Selected folder has the native Linux build — switch to Proton via 'Set in Steam', open Steam to download the Windows files, then click Refresh.";
+                return;
+            }
+
             StatusMessage = $"Could not find {GameDirectoryLocator.GameExecutableName} in '{selectedPath}'. Please pick the Guns of Icarus Online game folder.";
             return;
         }
@@ -501,13 +543,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
         try
         {
             var targetAppIds = _linuxLaunchStatus.TargetAppIds;
-            var currentDir = IsGameDirectoryValid ? GameDirectory : null;
+            var currentDir = IsGameDirectoryValid ? GameDirectory : _detectedNativeLinuxDirectory;
             var result = await Task.Run(() => SteamLaunchOptionsService.ApplyToSteamConfigs(localTargets, protonTargets, targetAppIds));
-            StatusMessage = result.Message;
 
-            var refreshedStatus = await Task.Run(() => SteamLaunchOptionsService.CheckStatus(currentDir));
+            await RefreshLocalModStatesAsync();
             _userToggledLinuxBanner = false;
-            ApplyLinuxLaunchStatus(refreshedStatus, isInitialLoad: false);
+            ApplyLinuxLaunchStatus(_linuxLaunchStatus, isInitialLoad: false);
+
+            if (result.Success && !IsGameDirectoryValid)
+            {
+                StatusMessage = "SUCCESS: Steam Proton configured! Open Steam to let it download the Windows game files, then click Refresh.";
+            }
+            else
+            {
+                StatusMessage = result.Message;
+            }
         }
         catch (Exception ex)
         {

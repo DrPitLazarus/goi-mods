@@ -6,6 +6,9 @@ namespace GoiModInstaller.Core.Services;
 public static partial class GameDirectoryLocator
 {
     public const string GameExecutableName = "GunsOfIcarusOnline.exe";
+    public const string NativeLinuxExecutable = "GunsOfIcarusOnline";
+    public const string NativeLinuxExecutable32 = "GunsOfIcarusOnline.x86";
+    public const string NativeLinuxExecutable64 = "GunsOfIcarusOnline.x86_64";
     public const string GameFolderName = "Guns of Icarus Online";
 
     [GeneratedRegex("\"path\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase)]
@@ -20,6 +23,37 @@ public static partial class GameDirectoryLocator
             return false;
 
         return File.Exists(Path.Combine(directoryPath, GameExecutableName));
+    }
+
+    /// <summary>
+    /// Returns true if the directory contains the native Linux build (without GunsOfIcarusOnline.exe),
+    /// indicating Steam has not switched the game to the Windows/Proton depot yet.
+    /// </summary>
+    public static bool IsNativeLinuxGameDirectory(string? directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+            return false;
+
+        if (File.Exists(Path.Combine(directoryPath, GameExecutableName)))
+            return false;
+
+        return File.Exists(Path.Combine(directoryPath, NativeLinuxExecutable)) ||
+               File.Exists(Path.Combine(directoryPath, NativeLinuxExecutable32)) ||
+               File.Exists(Path.Combine(directoryPath, NativeLinuxExecutable64));
+    }
+
+    public static string? DetectNativeLinuxGameDirectory(string? savedDirectory = null)
+    {
+        if (IsNativeLinuxGameDirectory(savedDirectory))
+            return Path.GetFullPath(savedDirectory!);
+
+        foreach (var candidate in EnumerateCandidateGameDirectories())
+        {
+            if (IsNativeLinuxGameDirectory(candidate))
+                return Path.GetFullPath(candidate);
+        }
+
+        return null;
     }
 
     /// <summary>
