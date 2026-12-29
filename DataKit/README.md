@@ -3,7 +3,7 @@
 My mod for Guns of Icarus Online. Gets and uploads game data.
 
 ## Download
-Visit the [release page](https://github.com/DrPitLazarus/goi-mods/releases/tag/DataKit@0.3.0). Current version is 0.3.0.
+Visit the [release page](https://github.com/DrPitLazarus/goi-mods/releases/tag/DataKit@0.4.0). Current version is 0.4.0.
 
 ## Features
 This mod currently does not have any UI. It runs in the background and uploads when data is changed and with backup timers.
