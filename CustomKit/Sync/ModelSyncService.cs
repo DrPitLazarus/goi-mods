@@ -39,12 +39,36 @@ public class ModelSyncService : MonoBehaviour
 
     public CustomModelDescriptor GetLocalEquippedDescriptor()
     {
-        if (CustomKit.IsNullOrWhiteSpace(LocalEquippedModelId) || CustomKitManager.ModelLibrary == null)
+        var library = CustomKitManager.ModelLibrary;
+        if (!CustomKit.IsNullOrWhiteSpace(LocalEquippedModelId) && library != null)
         {
-            return null;
+            var found = library.GetDescriptor(LocalEquippedModelId) ??
+                        library.FindByNameOrId(LocalEquippedModelId);
+            if (found != null) return found;
         }
-        return CustomKitManager.ModelLibrary.GetDescriptor(LocalEquippedModelId) ??
-               CustomKitManager.ModelLibrary.FindByNameOrId(LocalEquippedModelId);
+
+        // Fallback: if local player's active model was restored from server sync (e.g. remote/catalog model)
+        var localUserId = GetLocalUserId();
+        PlayerModelAssignment assignment;
+        if (localUserId > 0 && _assignmentsByUser.TryGetValue(localUserId, out assignment) && assignment != null && assignment.HasModel)
+        {
+            if (library != null)
+            {
+                var found = library.GetDescriptor(assignment.ModelId);
+                if (found != null) return found;
+
+                var cachedPath = library.FindCachedFileForModel(assignment.Sha256 ?? assignment.ModelId, assignment.Format);
+                if (cachedPath != null)
+                {
+                    var desc = assignment.ToDescriptor(cachedPath);
+                    library.RegisterOrUpdateDescriptor(desc);
+                    return desc;
+                }
+            }
+            return assignment.ToDescriptor(null);
+        }
+
+        return null;
     }
 
     public event Action OnSyncStateChanged;
@@ -706,24 +730,34 @@ public class ModelSyncService : MonoBehaviour
                                 var assignment = PlayerModelAssignment.FromJson(uid, playersObj[key]);
                                 if (assignment != null && assignment.HasModel)
                                 {
-                                    // If this is the local player on a fresh/shared PC with no saved local entry yet,
-                                    // adopt their own server-synced model and facial settings locally without overwriting the server.
-                                    if (uid == localId && CustomKit.IsNullOrWhiteSpace(LocalEquippedModelId) && !CustomKit.HasSavedUserModelEntry(localId))
+                                    // If this is the local player and LocalEquippedModelId isn't set yet (either a fresh PC
+                                    // OR a saved remote/catalog model not present in local Models/), adopt the server-synced
+                                    // model ID so the UI highlights it and /customkit ai recognizes it — unless the user
+                                    // explicitly saved Vanilla on this PC.
+                                    if (uid == localId && CustomKit.IsNullOrWhiteSpace(LocalEquippedModelId))
                                     {
-                                        LocalEquippedModelId = assignment.ModelId;
-                                        _lastSyncedLocalModelId = assignment.ModelId;
-                                        _lastSyncedServerModelId = assignment.ModelId;
-                                        _lastSyncedServerSha = assignment.Sha256 ?? assignment.ModelId;
-
-                                        if (assignment.HasFaceMetadata)
+                                        string savedLocalModelId;
+                                        bool hasSavedEntry = CustomKit.TryGetSavedUserModelId(localId, out savedLocalModelId);
+                                        bool explicitlySavedVanilla = hasSavedEntry && CustomKit.IsNullOrWhiteSpace(savedLocalModelId);
+                                        if (!explicitlySavedVanilla)
                                         {
-                                            if (assignment.FaceEnabled.HasValue && CustomKit.EnableFacialExpressions != null)
-                                                CustomKit.EnableFacialExpressions.Value = assignment.FaceEnabled.Value;
-                                            if (assignment.FaceBlink.HasValue && CustomKit.EnableAutoBlink != null)
-                                                CustomKit.EnableAutoBlink.Value = assignment.FaceBlink.Value;
-                                            if (!CustomKit.IsNullOrWhiteSpace(assignment.FaceExpression) && CustomKit.DefaultExpression != null)
-                                                CustomKit.DefaultExpression.Value = assignment.FaceExpression.Trim().ToLowerInvariant();
-                                            FacialExpressionController.NotifySettingsChanged();
+                                            LocalEquippedModelId = assignment.ModelId;
+                                            _lastSyncedLocalModelId = assignment.ModelId;
+                                            _lastSyncedServerModelId = assignment.ModelId;
+                                            _lastSyncedServerSha = assignment.Sha256 ?? assignment.ModelId;
+
+                                            if (!hasSavedEntry && assignment.HasFaceMetadata)
+                                            {
+                                                if (assignment.FaceEnabled.HasValue && CustomKit.EnableFacialExpressions != null)
+                                                    CustomKit.EnableFacialExpressions.Value = assignment.FaceEnabled.Value;
+                                                if (assignment.FaceBlink.HasValue && CustomKit.EnableAutoBlink != null)
+                                                    CustomKit.EnableAutoBlink.Value = assignment.FaceBlink.Value;
+                                                if (!CustomKit.IsNullOrWhiteSpace(assignment.FaceExpression) && CustomKit.DefaultExpression != null)
+                                                    CustomKit.DefaultExpression.Value = assignment.FaceExpression.Trim().ToLowerInvariant();
+                                                FacialExpressionController.NotifySettingsChanged();
+                                            }
+
+                                            OnSyncStateChanged?.Invoke();
                                         }
                                     }
 
@@ -737,6 +771,10 @@ public class ModelSyncService : MonoBehaviour
                                     if (modelChanged)
                                     {
                                         EnsureModelReadyAndApply(assignment, null);
+                                        if (uid == localId && CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
+                                        {
+                                            CustomModelController.RefreshAllAiPlayers();
+                                        }
                                     }
                                     else if (faceChanged)
                                     {
@@ -935,6 +973,15 @@ public class ModelSyncService : MonoBehaviour
                     if (kv.Value != null && string.Equals(kv.Value.ModelId, assignment.ModelId, StringComparison.OrdinalIgnoreCase))
                     {
                         CustomModelController.RefreshAllForUser(kv.Key, desc);
+                    }
+                }
+
+                if (string.Equals(LocalEquippedModelId, assignment.ModelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    OnSyncStateChanged?.Invoke();
+                    if (CustomKit.ApplyLocalModelToAi != null && CustomKit.ApplyLocalModelToAi.Value)
+                    {
+                        CustomModelController.RefreshAllAiPlayers();
                     }
                 }
             }

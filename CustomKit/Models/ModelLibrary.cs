@@ -135,6 +135,10 @@ public class ModelLibrary : MonoBehaviour
                     _descriptorsById[item.ModelId] = item;
                 }
             }
+            _catalogModels.Sort((a, b) =>
+                string.Compare(a?.DisplayName ?? a?.ModelId ?? string.Empty,
+                               b?.DisplayName ?? b?.ModelId ?? string.Empty,
+                               StringComparison.OrdinalIgnoreCase));
         }
 
         OnLibraryChanged?.Invoke();
@@ -353,6 +357,11 @@ public class ModelLibrary : MonoBehaviour
         {
             CustomModelController.ReloadActiveModelsForUnloadedTemplates(this, unloadedIds);
         }
+
+        _localModels.Sort((a, b) =>
+            string.Compare(a?.DisplayName ?? a?.ModelId ?? string.Empty,
+                           b?.DisplayName ?? b?.ModelId ?? string.Empty,
+                           StringComparison.OrdinalIgnoreCase));
 
         OnLibraryChanged?.Invoke();
     }
