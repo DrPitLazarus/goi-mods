@@ -6,6 +6,7 @@ Custom player models for **Guns of Icarus Online/Alliance**, with automatic mult
 Visit the [release page](https://github.com/DrPitLazarus/goi-mods/releases/tag/CustomKit@0.1.0). Current version is 0.1.0.
 
 ## Install Instructions
+Try the cross-platform [GoiModInstaller](/GoiModInstaller/README.md)! Or follow the manual steps below:
 1. Open downloaded `.zip` file.
 2. Open your `Guns of Icarus Online` folder.
 3. Drag and drop `.zip` contents to your game folder, overwrite if prompted.
@@ -19,6 +20,7 @@ Visit the [release page](https://github.com/DrPitLazarus/goi-mods/releases/tag/C
 5. Launch the game and open **Character Customization -> Appearance -> CUSTOM MODEL**. A selection of preloaded models will appear, and you can add your own models to the `Models\` folder.
 
 ## Uninstall Instructions
+Try the cross-platform [GoiModInstaller](/GoiModInstaller/README.md)! Or follow the manual steps below:
 1. Delete folder: `Guns of Icarus Online\BepInEx\plugins\CustomKit\`
 2. *(Optional)* Delete config file: `Guns of Icarus Online\BepInEx\config\CustomKit.cfg`
 

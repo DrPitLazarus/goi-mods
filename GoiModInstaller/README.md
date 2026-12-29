@@ -4,9 +4,11 @@ Cross-platform desktop mod installer for **Guns of Icarus Online / Alliance** (W
 
 Successor to `BuffKitModInstaller` with multi-mod support, batch installs/updates, Steam library auto-detection, Linux/Proton guidance, and a remotely updatable mod catalog (`mods.json`).
 
+<img width="862" height="712" alt="image" src="https://github.com/user-attachments/assets/29d3526a-331b-4386-8a83-00074894eddb" />  
+
 ## Included Mods
 - **BuffKit**: Main GoI mod: QoL enhancements, loadout tools, gun/ship tooltips, referee tools.
-- **CustomKit**: Custom player models with multiplayer sync.
+- **CustomKit**: Custom player models with automatic multiplayer sync.
 - **DataKit**: Collects and uploads world map, territory, and battle data in the background.
 
 > New mods can be added to [`mods.json`](mods.json) on `master` and will automatically appear for all users on next launch without requiring a new installer release.

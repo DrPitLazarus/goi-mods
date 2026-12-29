@@ -6,7 +6,7 @@ using System;
 namespace DataKit.Tasks;
 
 /// <summary>
-/// Uploads current world map data for all territories. Currently used to get 5 recent battle logs for each faction.
+/// Uploads current world map data for all territories. Currently used to get 5 recent battle logs for each faction, mission data, and war goals.
 /// </summary>
 public class WorldMapDataTask : ScheduledUploadTask
 {
